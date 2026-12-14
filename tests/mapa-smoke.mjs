@@ -2562,18 +2562,52 @@ async function irAOpciones(page){
   await page.click('[data-subtab="opciones"]');
   await page.waitForSelector('[data-toggle-tipo="Laptop"]');
 }
-// Descarga el Excel del listado y lo abre con el JSZip de Node.
-async function descargarExcel(page){
-  const [descarga] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }), page.click("#inventario-tecnologico-btn-exportar")]);
+// v22: descarga el Excel del listado («vista» = como se ve en la tabla, o
+// «todo») desde el menú del botón y lo abre con el JSZip de Node.
+const desXml = t=>String(t).replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+async function descargarExcel(page, modo = "todo"){
+  await page.click("#inventario-tecnologico-btn-exportar");
+  await page.waitForSelector(`[data-exportar-excel="${modo}"]`, { state: "visible" });
+  const [descarga] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }), page.click(`[data-exportar-excel="${modo}"]`)]);
+  const nombre = descarga.suggestedFilename();
   const zip = await JSZip.loadAsync(fs.readFileSync(await descarga.path()));
-  const hoja = await zip.file("xl/worksheets/sheet1.xml").async("string");
-  const tabla = await zip.file("xl/tables/table1.xml").async("string");
+  const partes = Object.keys(zip.files).filter(n=>!zip.files[n].dir);
+  const xmls = {};
+  for(const n of partes.filter(n=>/\.(xml|rels)$/.test(n))) xmls[n] = await zip.file(n).async("string");
   // XML bien formado (lo lee el mismo navegador).
-  const errXml = await page.evaluate(xs=>xs.map(x=>new DOMParser().parseFromString(x, "application/xml").querySelector("parsererror")?.textContent || "").filter(Boolean), [hoja, tabla]);
-  if(errXml.length) throw new Error("XML mal formado: " + errXml[0].slice(0, 200));
-  const celda = ref=>{ const m = hoja.match(new RegExp(`<c r="${ref}"[^>]*>(?:<is><t[^>]*>([^<]*)</t></is>)?`)); return m ? (m[1] ?? "") : null; };
-  const filaDe = tag=>{ const m = hoja.match(new RegExp(`<c r="A(\\d+)"[^>]*><is><t[^>]*>${tag}</t>`)); return m ? Number(m[1]) : null; };
-  return { hoja, tabla, celda, filaDe };
+  const errXml = await page.evaluate(xs=>xs.map(([n, x])=>{ const e = new DOMParser().parseFromString(x, "application/xml").querySelector("parsererror"); return e ? `${n}: ${e.textContent}` : ""; }).filter(Boolean), Object.entries(xmls));
+  if(errXml.length) throw new Error("XML mal formado: " + errXml[0].slice(0, 300));
+  const hoja = xmls["xl/worksheets/sheet1.xml"];
+  const hojas = [...xmls["xl/workbook.xml"].matchAll(/<sheet name="([^"]*)"/g)].map(m=>m[1]);
+  const celdaDe = (xml, ref)=>{
+    const m = xml.match(new RegExp(`<c r="${ref}"([^>]*?)(?:/>|>([\\s\\S]*?)</c>)`));
+    if(!m) return null;
+    const t = (m[2] || "").match(/<t[^>]*>([\s\S]*?)<\/t>/), v = (m[2] || "").match(/<v>([^<]*)<\/v>/);
+    return t ? desXml(t[1]) : (v ? v[1] : "");
+  };
+  const estiloDe = ref=>{ const m = hoja.match(new RegExp(`<c r="${ref}"[^>]*?\\ss="(\\d+)"`)); return m ? Number(m[1]) : null; };
+  const celda = ref=>celdaDe(hoja, ref);
+  const leerTabla = n=>{
+    const x = xmls[n];
+    const ref = x.match(/<table\b[^>]*\bref="([^"]+)"/)[1];
+    const [, c1, f1, c2, f2] = ref.match(/([A-Z]+)(\d+):([A-Z]+)(\d+)/);
+    return { archivo: n, nombre: x.match(/<table\b[^>]*\bname="([^"]+)"/)[1], ref, filaEnc: Number(f1), ultimaFila: Number(f2),
+      columnas: [...x.matchAll(/<tableColumn\b[^>]*\bname="([^"]*)"/g)].map(m=>desXml(m[1])), autoFilter: (x.match(/<autoFilter ref="([^"]+)"/) || [])[1] };
+  };
+  const todas = partes.filter(n=>/^xl\/tables\/table\d+\.xml$/.test(n)).sort((a, b)=>Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0])).map(leerTabla);
+  const historial = todas.find(t=>t.nombre === "tblHistorialCustodia") || null;
+  const tablas = todas.filter(t=>t !== historial);
+  const letra = n=>{ let s = ""; for(let x = n; x > 0; x = Math.floor((x - 1) / 26)) s = String.fromCharCode(65 + ((x - 1) % 26)) + s; return s; };
+  const tabla = tipo=>tablas.find(t=>t.nombre === "tbl_" + tipo.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, "_")) || null;
+  // El valor de una columna de la Tabla en el renglón de un tag.
+  const valor = (t, columna, tag, xml = hoja)=>{
+    const iTag = t.columnas.indexOf(t === historial ? "Activo Tag" : "Tag"), iCol = t.columnas.indexOf(columna);
+    if(iTag < 0 || iCol < 0) return undefined;
+    for(let f = t.filaEnc + 1; f <= t.ultimaFila; f++) if(celdaDe(xml, `${letra(iTag + 1)}${f}`) === tag) return celdaDe(xml, `${letra(iCol + 1)}${f}`);
+    return undefined;
+  };
+  const columnaDe = (t, f)=>t.columnas.map((_, i)=>celdaDe(hoja, `${letra(i + 1)}${f}`));
+  return { nombre, zip, partes, xmls, hoja, hojas, celda, celdaDe, estiloDe, tablas, tabla, historial, valor, columnaDe, letra };
 }
 
 async function escenarioCampos(browser, base){
@@ -2717,20 +2751,19 @@ async function escenarioCampos(browser, base){
     });
     exigir(d === "Celular Samsung — Modelo: Galaxy A54 — Número de serie: SN-C6 — IMEI: 351234567890123", d);
   });
-  await verificar("Excel: los campos nuevos van como columnas al final de la Tabla (encabezado con unidad y sus valores)", async ()=>{
-    const x = await descargarExcel(page);
-    const enc = ["X9", "Y9", "Z9", "AA9", "AB9"].map(x.celda);
-    exigir(enc.join("|") === "IMEI|Operadora|Capacidad (VA)|Garantía hasta|¿Propio?", enc.join("|"));
-    exigir(/<tableColumns count="28">/.test(x.tabla), (x.tabla.match(/<tableColumns count="\d+">/) || [""])[0]);
-    exigir(x.tabla.includes('<tableColumn id="24" name="IMEI"/>') && x.tabla.includes('<tableColumn id="28" name="¿Propio?"/>'), "faltan columnas en la Tabla");
-    exigir(x.tabla.includes('ref="A9:AB16"') && x.hoja.includes('<dimension ref="A1:AB16"/>'), (x.tabla.match(/ref="[^"]*"/g) || []).join(","));
-    const f6 = x.filaDe("LKM-006"), f7 = x.filaDe("LKM-007"), f1 = x.filaDe("LKM-001"), f9 = x.filaDe("LKM-009");
-    exigir(x.celda(`X${f6}`) === "351234567890123" && x.celda(`Y${f6}`) === "Claro", `LKM-006: ${x.celda(`X${f6}`)} / ${x.celda(`Y${f6}`)}`);
-    exigir(x.celda(`Z${f7}`) === "1500.5" && x.celda(`X${f1}`) === "" && x.celda(`Y${f9}`) === "Movistar", `Z${f7}=${x.celda(`Z${f7}`)} X${f1}=${x.celda(`X${f1}`)} Y${f9}=${x.celda(`Y${f9}`)}`);
+  await verificar("Excel «Todo» (v22): los campos nuevos van en los bloques de los tipos que los usan, con su unidad y sus valores (el desactivado, no)", async ()=>{
+    const x = await descargarExcel(page, "todo");
+    const cel = x.tabla("Celular"), ups = x.tabla("UPS"), lap = x.tabla("Laptop");
+    exigir(cel && ups && lap, x.tablas.map(t=>t.nombre).join(","));
+    for(const c of ["IMEI", "Operadora", "Garantía hasta"]) exigir(cel.columnas.includes(c), `Celular sin ${c}: ${cel.columnas.join("|")}`);
+    for(const c of ["Capacidad (VA)", "¿Propio?"]) exigir(ups.columnas.includes(c), `UPS sin ${c}: ${ups.columnas.join("|")}`);
+    exigir(!lap.columnas.some(c=>["IMEI", "Operadora", "Capacidad (VA)", "¿Propio?"].includes(c)), "Laptop con campos que no usa: " + lap.columnas.join("|"));
+    exigir(!x.tablas.some(t=>t.columnas.includes("Código antiguo")), "trae el campo desactivado");
+    exigir(x.valor(cel, "IMEI", "LKM-006") === "351234567890123" && x.valor(cel, "Operadora", "LKM-006") === "Claro", `LKM-006: ${x.valor(cel, "IMEI", "LKM-006")} / ${x.valor(cel, "Operadora", "LKM-006")}`);
+    exigir(x.valor(ups, "Capacidad (VA)", "LKM-007") === "1500.5" && x.valor(cel, "Operadora", "LKM-009") === "Movistar", `${x.valor(ups, "Capacidad (VA)", "LKM-007")} / ${x.valor(cel, "Operadora", "LKM-009")}`);
     // Anchos de columna: rangos ordenados y sin encimarse (si no, Excel repara el archivo).
     const cols = [...x.hoja.matchAll(/<col\b[^>]*\bmin="(\d+)"[^>]*\bmax="(\d+)"/g)].map(m=>[Number(m[1]), Number(m[2])]);
-    exigir(cols.every(([mi, ma], i)=>mi <= ma && (i === 0 || mi > cols[i - 1][1])), JSON.stringify(cols));
-    exigir(cols.some(([mi, ma])=>mi === 24 && ma === 28), "sin ancho para las columnas nuevas");
+    exigir(cols.length >= cel.columnas.length && cols.every(([mi, ma], i)=>mi <= ma && (i === 0 || mi > cols[i - 1][1])), JSON.stringify(cols));
   });
 
   // ---------- Configuración → Tipos y opciones
@@ -2951,9 +2984,13 @@ async function escenarioSin012(browser, base){
     exigir(await page.locator('[data-col-toggle^="campo:"]').count() === 0, "ofrece columnas de campos");
     await cerrarModales(page);
   });
-  await verificar("sin la 012: el Excel sale con las 23 columnas de la plantilla", async ()=>{
-    const x = await descargarExcel(page);
-    exigir(/<tableColumns count="23">/.test(x.tabla) && x.tabla.includes('ref="A9:W12"') && x.celda("X9") === null, (x.tabla.match(/<tableColumns count="\d+">|ref="[^"]*"/g) || []).join(","));
+  await verificar("sin la 012: el Excel «Todo» sale con las columnas de siempre (sin campos nuevos ni la empresa del custodio, que esta base no tiene)", async ()=>{
+    const x = await descargarExcel(page, "todo");
+    const lap = x.tabla("Laptop");
+    const esperadas = ["No.", "Tag", "Empresa", "Tipo", "Marca", "Modelo", "Serie", "Nombre equipo", "Propiedad", "Estado", "Custodio", "Tipo de custodio", "Cargo", "Fecha entrega",
+      "Sist. operativo", "RAM (GB)", "Disco (GB)", "Procesador", "MAC WiFi", "MAC Ethernet", "Proveedor", "Adquisición", "Valor compra", "Valor actual", "Vida útil"];
+    exigir(lap && JSON.stringify(lap.columnas) === JSON.stringify(esperadas), lap ? lap.columnas.join("|") : x.tablas.map(t=>t.nombre).join(","));
+    exigir(x.historial && x.historial.columnas.length === 7 && !x.historial.columnas.includes("Custodio Empresa"), x.historial ? x.historial.columnas.join("|") : "sin historial");
   });
   await irAOpciones(page);
   await verificar("sin la 012: Configuración avisa que los campos nuevos necesitan la 012 (sin botón ni tabla)", async ()=>{
@@ -5455,13 +5492,363 @@ async function escenarioLineas(browser, base){
   await context.close();
 }
 
+// ------------------------------------------------------------------ v22: exportar por tipo y la empresa del custodio
+// Seis activos de cuatro tipos (Configuración: Laptop, Celular, Cable USB,
+// Monitor), custodios con su empresa (Lukmar, EQ Soluciones, Provexpo o sin
+// indicar) y un celular con su Gmail y contraseña. empresa = false: la base
+// sin la columna; m016: f_cambiar_custodio recibe la empresa.
+function fixtureExcel({ empresa = true, m016 = true } = {}){
+  const fx = fixture();
+  fx.m016 = m016;
+  const BLOQ = ["serie","so","ram_gb","disco_gb","procesador","mac_wifi","mac_ethernet"];
+  fx.tablas.tipos_activo = [
+    { nombre:"Laptop", icono_svg:SVG16, color:"#004DAB", campos_pertinentes:BLOQ, orden:10, activo:true },
+    { nombre:"Celular", icono_svg:SVG16, color:"#007EB2", campos_pertinentes:BLOQ, orden:20, activo:true },
+    { nombre:"Cable USB", icono_svg:SVG16, color:"#4A5A9E", campos_pertinentes:["color","longitud_m"], orden:30, activo:true },
+    { nombre:"Monitor", icono_svg:SVG16, color:"#D4A017", campos_pertinentes:["serie"], orden:40, activo:true },
+  ];
+  fx.tablas.activos = [
+    { id:1, propiedad:"lukmar", tipo:"Laptop", marca:"Dell", modelo:"Latitude 5440", serie:"SN-L1", sistema_operativo:"Windows 11", ram_gb:16, fecha_adquisicion:"2024-01-15", valor_compra:850, vida_util_anios:3, estado:"uso", fotos:[] },
+    { id:2, propiedad:"lukmar", tipo:"Laptop", marca:"HP", modelo:"ProBook 440", serie:"SN-L2", estado:"disponible", fotos:[] },
+    { id:3, propiedad:"eq", tipo:"Celular", marca:"Redmi", modelo:"A5", serie:"SN-C3", estado:"uso", fotos:[], celular_gmail:"celular.prueba@gmail.com", celular_password:"Clave&<1>" },
+    { id:4, propiedad:"lukmar", tipo:"Cable USB", marca:"Genérico", color:"Negro", longitud_m:1.5, estado:"uso", fotos:[] },
+    { id:5, propiedad:"lukmar", tipo:"Monitor", marca:"LG", modelo:"24MK600", serie:"SN-M5", estado:"uso", fotos:[] },
+    { id:6, propiedad:"lukmar", tipo:"Laptop", marca:"Lenovo", modelo:"IdeaPad Slim 3i", serie:"SN-L6", estado:"uso", fotos:[] },
+  ];
+  const t = (id, activo_id, orden, nombre, cargo, empresa_custodio, desde, hasta = null, tipo_custodio = "persona", tipo_entrega = "firmada")=>({ id, activo_id, orden, tipo_custodio, nombre, cargo, desde, hasta, tipo_entrega,
+    tipo_devolucion: hasta ? "firmada" : null, observacion_entrega: null, observacion_devolucion: null, ...(empresa ? { empresa_custodio } : {}) });
+  fx.tablas.historial_custodia = [
+    t(1, 1, 2, "Juan Pérez", "Contador", "EQ Soluciones", "2024-01-20", "2025-05-01"),
+    t(2, 1, 1, "María López", "Contadora", "Lukmar", "2025-05-01", null, "persona", "pendiente_firma"),
+    t(3, 3, 1, "Pedro Ruiz", "Supervisor", "EQ Soluciones", "2026-02-10"),
+    t(4, 4, 1, "Sistemas", null, null, "2025-06-01", null, "area"),
+    t(5, 5, 1, "Ana Torres", "Analista", "Provexpo", "2025-07-01"),
+    t(6, 6, 1, "Zoila Vera", "Asistente", "Lukmar", "2025-03-05"),
+  ];
+  return fx;
+}
+const conEstado = (page, fn)=>page.evaluate(async fn=>{
+  const { state } = await import("/assets/js/inventario-tecnologico/nucleo/estado.js");
+  const { renderMain } = await import("/assets/js/inventario-tecnologico/ui/render-raiz.js");
+  new Function("state", fn)(state);
+  renderMain();
+}, fn);
+// Lo que la tabla muestra en una columna, por id de activo.
+const columnaTabla = (page, key)=>page.evaluate(k=>Object.fromEntries([...document.querySelectorAll("#inventario-tecnologico-tbody-activos tr[data-id]")].map(tr=>[tr.dataset.id, tr.querySelector(`.inventario-tecnologico-col-${k}`)?.innerText.trim() ?? null])), key);
+
+async function escenarioExcel(browser, base){
+  const { context, page, errores } = await abrirApp(browser, base, fixtureExcel(), { jszipReal: true });
+  await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+  await verificar("v22: «Exportar a Excel ▾» abre un menú con «Como se ve en la tabla» y «Todo», con lo que lleva cada uno; un clic afuera lo cierra", async ()=>{
+    await page.click("#inventario-tecnologico-btn-exportar");
+    await page.waitForSelector("#inventario-tecnologico-menu-exportar-excel:not([hidden])");
+    const items = (await page.locator("[data-exportar-excel]").allInnerTexts()).map(t=>t.replace(/\s+/g, " ").trim());
+    exigir(items.length === 2 && items[0] === "Como se ve en la tabla 6 activos · 6 columnas, con sus filtros y su orden" && items[1] === "Todo 6 activos · todas las columnas y el historial de custodia", JSON.stringify(items));
+    exigir(await page.getAttribute("#inventario-tecnologico-btn-exportar", "aria-expanded") === "true", "aria-expanded");
+    await captura(page, "v22-menu-excel.png");
+    await page.click("#inventario-tecnologico-f-texto");
+    exigir(await page.locator("#inventario-tecnologico-menu-exportar-excel").isHidden(), "el menú no se cerró con un clic afuera");
+    exigir(await page.getAttribute("#inventario-tecnologico-btn-exportar", "aria-expanded") === "false", "aria-expanded al cerrar");
+  });
+  await conEstado(page, `state.filtros.estado = new Set(["uso"]);
+    state.columnasVisibles = new Set(["inventario-tecnologico-tag","tipo","marca","estado","custodio","empresacustodio","propiedad","serie","fecha","valorcompra","acciones"]);
+    state.orden = { campo: "custodio", dir: "desc" };`);
+  await verificar("v22: «Como se ve en la tabla»: las filas filtradas, en su orden, con las columnas visibles y sus nombres; un bloque por tipo en el orden de Configuración", async ()=>{
+    const x = await descargarExcel(page, "vista");
+    exigir(x.nombre === `Activos_como_se_ve_${HOY}.xlsx`, x.nombre);
+    exigir(JSON.stringify(x.hojas) === '["Activos"]', "hojas: " + JSON.stringify(x.hojas));
+    exigir(x.celda("A7") === "Como se ve en la tabla · 5 activos · Estado: En uso", x.celda("A7"));
+    exigir(JSON.stringify(x.tablas.map(t=>t.nombre)) === JSON.stringify(["tbl_Laptop", "tbl_Celular", "tbl_Cable_USB", "tbl_Monitor"]), x.tablas.map(t=>t.nombre).join(","));
+    const lap = x.tabla("Laptop"), cable = x.tabla("Cable USB");
+    exigir(JSON.stringify(lap.columnas) === JSON.stringify(["No.", "Tag", "Tipo", "Marca", "Estado", "Custodio", "Empresa custodio", "Propiedad", "Serie", "Adquisición", "Valor compra"]), lap.columnas.join("|"));
+    exigir(JSON.stringify(cable.columnas) === JSON.stringify(lap.columnas.filter(c=>c !== "Serie")), "Cable USB (sin «Serie», que no usa): " + cable.columnas.join("|"));
+    // Orden de la tabla (custodio Z→A): Zoila (LKM-006) antes que María (LKM-001); «No.» desde 1.
+    const f1 = x.columnaDe(lap, lap.filaEnc + 1), f2 = x.columnaDe(lap, lap.filaEnc + 2);
+    exigir(f1[0] === "1" && f1[1] === "LKM-006" && f2[0] === "2" && f2[1] === "LKM-001" && lap.ultimaFila === lap.filaEnc + 2, JSON.stringify([f1, f2]));
+    exigir(lap.autoFilter === lap.ref, "el filtro no cubre la Tabla: " + lap.autoFilter + " / " + lap.ref);
+    exigir(x.valor(lap, "Empresa custodio", "LKM-001") === "Lukmar" && x.valor(lap, "Adquisición", "LKM-001") === "45306" && x.valor(lap, "Valor compra", "LKM-001") === "850" && x.valor(lap, "Estado", "LKM-001") === "En uso",
+      JSON.stringify(["Empresa custodio", "Adquisición", "Valor compra", "Estado"].map(c=>x.valor(lap, c, "LKM-001"))));
+    exigir(x.valor(cable, "Empresa custodio", "LKM-004") === "" && x.valor(cable, "Custodio", "LKM-004") === "Sistemas", "Cable USB: " + x.valor(cable, "Empresa custodio", "LKM-004"));
+  });
+  await verificar("v22: cada bloque con el color de su tipo (barra y encabezado; texto oscuro sobre uno claro), la barra combinada y las fechas con formato de fecha", async ()=>{
+    const x = await descargarExcel(page, "vista");
+    const styles = x.xmls["xl/styles.xml"];
+    const lista = (etiqueta, item)=>[...styles.match(new RegExp(`<${etiqueta}\\b[^>]*>([\\s\\S]*?)</${etiqueta}>`))[1].matchAll(new RegExp(`<${item}\\b[^>]*?(?:/>|>[\\s\\S]*?</${item}>)`, "g"))].map(m=>m[0]);
+    const xfs = lista("cellXfs", "xf"), fills = lista("fills", "fill"), fonts = lista("fonts", "font");
+    const xfDe = ref=>xfs[x.estiloDe(ref)];
+    const relleno = ref=>(fills[Number(xfDe(ref).match(/fillId="(\d+)"/)[1])].match(/fgColor rgb="([^"]+)"/) || [])[1];
+    const tinta = ref=>(fonts[Number(xfDe(ref).match(/fontId="(\d+)"/)[1])].match(/color rgb="([^"]+)"/) || [])[1];
+    const lap = x.tabla("Laptop"), mon = x.tabla("Monitor");
+    exigir(x.celda(`A${lap.filaEnc - 1}`) === "LAPTOP · 2" && relleno(`A${lap.filaEnc - 1}`) === "FF004DAB" && relleno(`C${lap.filaEnc}`) === "FF004DAB" && tinta(`C${lap.filaEnc}`) === "FFFFFFFF",
+      [x.celda(`A${lap.filaEnc - 1}`), relleno(`A${lap.filaEnc - 1}`), relleno(`C${lap.filaEnc}`), tinta(`C${lap.filaEnc}`)].join(" | "));
+    exigir(x.celda(`A${mon.filaEnc - 1}`) === "MONITOR · 1" && relleno(`C${mon.filaEnc}`) === "FFD4A017" && tinta(`C${mon.filaEnc}`) === "FF1F2937", [relleno(`C${mon.filaEnc}`), tinta(`C${mon.filaEnc}`)].join(" | "));
+    exigir(x.hoja.includes(`<mergeCell ref="A${lap.filaEnc - 1}:${x.letra(lap.columnas.length)}${lap.filaEnc - 1}"/>`), "la barra del bloque no está combinada");
+    const xfFecha = xfDe(`${x.letra(lap.columnas.indexOf("Adquisición") + 1)}${lap.filaEnc + 2}`);
+    exigir(new RegExp(`<numFmt numFmtId="${xfFecha.match(/numFmtId="(\d+)"/)[1]}" formatCode="dd/mm/yyyy"/>`).test(styles), "la fecha no tiene formato de fecha: " + xfFecha);
+    exigir(/<xdr:oneCellAnchor>/.test(x.xmls["xl/drawings/drawing1.xml"]) && !/twoCellAnchor/.test(x.xmls["xl/drawings/drawing1.xml"]), "el logo sigue anclado a dos celdas");
+    exigir(!x.partes.some(n=>/comments|vmlDrawing|sheet2|table2/.test(n)) && !/legacyDrawing/.test(x.hoja), "quedaron partes de la plantilla: " + x.partes.filter(n=>/comments|vml|sheet2|table2/.test(n)).join(","));
+    const ct = x.xmls["[Content_Types].xml"], rels = x.xmls["xl/worksheets/_rels/sheet1.xml.rels"];
+    for(const t of x.tablas) exigir(ct.includes(`PartName="/${t.archivo}"`) && rels.includes(`Target="../tables/${t.archivo.split("/").pop()}"`), "Tabla sin tipo o relación: " + t.archivo);
+    exigir(!/sheet2|table2|comments/.test(ct) && !/sheet2/.test(x.xmls["xl/_rels/workbook.xml.rels"]) && !/definedName/.test(x.xmls["xl/workbook.xml"]), "la hoja del historial quedó a medias");
+    exigir(!x.partes.some(n=>n.endsWith("/")), "entradas de carpeta en el zip");
+    exigir(x.partes.filter(n=>/\.xml$/.test(n)).every(n=>x.zip.files[n]._data && x.zip.files[n]._data.compression && x.zip.files[n]._data.compression.magic === "\x08\x00"), "el Excel no va comprimido (DEFLATE)");
+  });
+  await verificar("v22: «Todo»: todos los activos sin filtros, todas las columnas, el Gmail y la contraseña solo en Celular, y la hoja del historial con la empresa", async ()=>{
+    const x = await descargarExcel(page, "todo");
+    exigir(x.nombre === `Activos_todo_${HOY}.xlsx`, x.nombre);
+    exigir(JSON.stringify(x.hojas) === '["Activos","historial_custodia"]', "hojas: " + JSON.stringify(x.hojas));
+    exigir(x.celda("A7") === "Todos los activos · 6 activos · todas las columnas", x.celda("A7"));
+    const lap = x.tabla("Laptop"), cel = x.tabla("Celular"), cable = x.tabla("Cable USB");
+    exigir(lap.ultimaFila - lap.filaEnc === 3, "Laptop (también el disponible): " + (lap.ultimaFila - lap.filaEnc));
+    exigir(cel.columnas.slice(-2).join("|") === "Gmail|Contraseña" && !lap.columnas.includes("Gmail") && !lap.columnas.includes("Contraseña"), cel.columnas.join("|"));
+    exigir(x.valor(cel, "Gmail", "EQS-003") === "celular.prueba@gmail.com" && x.valor(cel, "Contraseña", "EQS-003") === "Clave&<1>", x.valor(cel, "Contraseña", "EQS-003"));
+    exigir(x.valor(cel, "Empresa", "EQS-003") === "EQ Soluciones" && x.valor(lap, "Custodio", "LKM-002") === "Disponible" && x.valor(lap, "Tipo de custodio", "LKM-001") === "Persona" && x.valor(lap, "Vida útil", "LKM-001") === "3",
+      JSON.stringify([x.valor(cel, "Empresa", "EQS-003"), x.valor(lap, "Custodio", "LKM-002"), x.valor(lap, "Tipo de custodio", "LKM-001"), x.valor(lap, "Vida útil", "LKM-001")]));
+    exigir(cable.columnas.includes("Color") && cable.columnas.includes("Longitud (m)") && !cable.columnas.includes("Serie") && !lap.columnas.includes("Color"), cable.columnas.join("|"));
+    const h = x.historial, hoja2 = x.xmls["xl/worksheets/sheet2.xml"];
+    exigir(h && h.columnas.join("|") === "Activo Tag|Custodio Nombre|Custodio Tipo|Custodio Cargo|Custodio Empresa|Fecha Desde|Fecha Hasta|Orden" && h.ref === "A3:H9" && h.autoFilter === h.ref, h ? `${h.columnas.join("|")} ${h.ref}` : "sin historial");
+    exigir(x.valor(h, "Custodio Nombre", "LKM-001", hoja2) === "Juan Pérez" && x.valor(h, "Custodio Empresa", "LKM-001", hoja2) === "EQ Soluciones" && x.valor(h, "Custodio Empresa", "LKM-005", hoja2) === "Provexpo",
+      JSON.stringify([x.valor(h, "Custodio Nombre", "LKM-001", hoja2), x.valor(h, "Custodio Empresa", "LKM-001", hoja2), x.valor(h, "Custodio Empresa", "LKM-005", hoja2)]));
+    exigir(!/Fila de plantilla/.test(hoja2) && /<mergeCell ref="A1:H1"\/>/.test(hoja2) && !/legacyDrawing/.test(hoja2), "la hoja del historial trae restos de la plantilla");
+  });
+  await verificar("v22: si los filtros no dejan ninguna fila, «Como se ve» avisa y no descarga nada", async ()=>{
+    await conEstado(page, `state.filtros.estado = new Set();`);
+    let descargas = 0;
+    const contar = ()=>descargas++;
+    page.on("download", contar);
+    await page.click("#inventario-tecnologico-btn-exportar");
+    await page.click('[data-exportar-excel="vista"]');
+    await toast(page, /No hay activos que coincidan con los filtros actuales/);
+    await page.waitForTimeout(300);
+    page.off("download", contar);
+    exigir(descargas === 0, "descargó igual");
+    exigir(!(await page.isDisabled("#inventario-tecnologico-btn-exportar")), "el botón quedó desactivado");
+  });
+  await verificar("sin errores de JavaScript (exportar por tipo)", async ()=>{ exigir(errores.length === 0, errores.join(" | ")); });
+  await context.close();
+
+  // En un celular: el botón a todo el ancho y el menú dentro de la pantalla.
+  const movil = await abrirApp(browser, base, fixtureExcel(), { viewport: { width: 390, height: 844 }, tactil: true });
+  await verificar("v22 (celular): «Exportar a Excel ▾» ocupa todo el ancho y su menú queda dentro de la pantalla", async ()=>{
+    await movil.page.waitForSelector("#inventario-tecnologico-btn-exportar");
+    await movil.page.click("#inventario-tecnologico-btn-exportar");
+    await movil.page.waitForSelector("#inventario-tecnologico-menu-exportar-excel:not([hidden])");
+    const r = await movil.page.evaluate(()=>{
+      const caja = s=>document.querySelector(s).getBoundingClientRect();
+      const b = caja("#inventario-tecnologico-btn-exportar"), m = caja("#inventario-tecnologico-menu-exportar-excel"), barra = caja(".inventario-tecnologico-filterbar");
+      return { boton: Math.round(b.width), barra: Math.round(barra.width), izq: Math.round(m.left), der: Math.round(m.right), ancho: innerWidth };
+    });
+    await captura(movil.page, "v22-menu-excel-celular.png");
+    exigir(r.barra - r.boton < 40 && r.izq >= 0 && r.der <= r.ancho, JSON.stringify(r));
+  });
+  await verificar("sin errores de JavaScript (exportar por tipo, celular)", async ()=>{ exigir(movil.errores.length === 0, movil.errores.join(" | ")); });
+  await movil.context.close();
+}
+
+async function cambiarCustodioDesdeTabla(page, id, { nombre, empresa = null, cargo = "" }){
+  await page.click(`[data-action="custodio"][data-id="${id}"]`);
+  await page.waitForSelector("#inventario-tecnologico-cc-nombre");
+  await page.fill("#inventario-tecnologico-cc-nombre", nombre);
+  if(cargo) await page.fill("#inventario-tecnologico-cc-cargo", cargo);
+  if(empresa !== null) await page.selectOption("#inventario-tecnologico-cc-empresa", empresa);
+  await page.selectOption("#inventario-tecnologico-cc-estado", "uso");
+  await page.selectOption("#inventario-tecnologico-cc-tipoentrega", "simple");
+  if(await page.locator("#inventario-tecnologico-cc-tipodev").count()){
+    await page.selectOption("#inventario-tecnologico-cc-tipodev", "simple");
+    await page.fill("#inventario-tecnologico-cc-observaciondev", "[PRUEBA] devolución");
+  }
+  await page.click("#inventario-tecnologico-btn-confirmar-cambiar");
+}
+const vigenteDe = async (page, id)=>(await db(page, "historial_custodia")).filter(t=>t.activo_id === id && t.hasta === null);
+
+async function escenarioEmpresa(browser, base){
+  let { context, page, errores } = await abrirApp(browser, base, fixtureExcel());
+  await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+  await verificar("v22: «Empresa custodio» se ofrece en Columnas y muestra la empresa del custodio vigente («—» si no tiene)", async ()=>{
+    await page.click("#inventario-tecnologico-btn-columnas");
+    await page.waitForSelector('[data-col-toggle="empresacustodio"]');
+    exigir((await texto(page, '[data-col-opt="empresacustodio"]')).trim() === "Empresa custodio", await texto(page, '[data-col-opt="empresacustodio"]'));
+    await page.check('[data-col-toggle="empresacustodio"]');
+    await cerrarModales(page);
+    const celdas = await columnaTabla(page, "empresacustodio");
+    exigir(JSON.stringify(celdas) === JSON.stringify({ 1: "Lukmar", 2: "—", 3: "EQ Soluciones", 4: "—", 5: "Provexpo", 6: "Lukmar" }), JSON.stringify(celdas));
+  });
+  await verificar("v22: el filtro de «Empresa custodio» tiene sus opciones (con «Sin indicar») y «solo» deja esa empresa", async ()=>{
+    await page.hover('[data-filtro-btn="empresaCustodio"]');
+    await page.waitForSelector('.inventario-tecnologico-filter-opt[data-filtro-opt-campo="empresaCustodio"]', { state: "visible", timeout: 3000 });
+    const opciones = await page.evaluate(()=>[...document.querySelectorAll('.inventario-tecnologico-filter-opt[data-filtro-opt-campo="empresaCustodio"]')].map(o=>o.querySelector(".inventario-tecnologico-filter-opt-label").innerText + "=" + o.querySelector(".inventario-tecnologico-filter-opt-count").innerText));
+    exigir(JSON.stringify(opciones) === JSON.stringify(["Lukmar=2", "EQ Soluciones=1", "Provexpo=1", "Sin indicar=2"]), JSON.stringify(opciones));
+    await page.hover('.inventario-tecnologico-filtro-fila:has([data-filtro-opt-valor="Lukmar"])');
+    await page.click('[data-filtro-solo-campo="empresaCustodio"][data-filtro-solo-valor="Lukmar"]');
+    await esperarFilas(page, 2);
+    exigir(JSON.stringify(await idsTabla(page)) === "[1,6]", JSON.stringify(await idsTabla(page)));
+    await page.click("#inventario-tecnologico-btn-limpiar-filtros");
+    await esperarFilas(page, 6);
+  });
+  await verificar("v22: ordenar por «Empresa custodio» y buscarla en la búsqueda general", async ()=>{
+    await page.click('[data-sort="empresacustodio"]');
+    const ids = await idsTabla(page);
+    exigir(JSON.stringify(ids.slice(0, 2).sort()) === "[2,4]" && ids[2] === 3 && JSON.stringify(ids.slice(3, 5).sort()) === "[1,6]" && ids[5] === 5, "orden: " + JSON.stringify(ids));
+    await page.click('[data-sort="id"]');
+    await page.fill("#inventario-tecnologico-f-texto", "provexpo");
+    await esperarFilas(page, 1);
+    exigir(JSON.stringify(await idsTabla(page)) === "[5]", JSON.stringify(await idsTabla(page)));
+    await page.fill("#inventario-tecnologico-f-texto", "");
+    await esperarFilas(page, 6);
+  });
+  await verificar("v22: el detalle dice «Cargo · Empresa» del custodio vigente y de cada tramo", async ()=>{
+    await page.evaluate(async ()=>{ (await import("/assets/js/inventario-tecnologico/ui/detalle/vista.js")).abrirDetalle(1); });
+    await page.waitForSelector(".inventario-tecnologico-detail-profile-cargo");
+    exigir((await texto(page, ".inventario-tecnologico-detail-profile-cargo")).trim() === "Contadora · Lukmar", await texto(page, ".inventario-tecnologico-detail-profile-cargo"));
+    const metas = await page.locator(".inventario-tecnologico-titem-meta").allInnerTexts();
+    exigir(metas.length === 2 && /^Contadora · Lukmar · /.test(metas[0]) && /^Contador · EQ Soluciones · /.test(metas[1]), JSON.stringify(metas));
+    await cerrarModales(page);
+  });
+  await verificar("v22 (con la 016): «Cambiar custodio» lleva «Empresa» junto al cargo y la guarda en el mismo paso (f_cambiar_custodio con p_empresa_custodio)", async ()=>{
+    await page.click('[data-action="custodio"][data-id="2"]');
+    await page.waitForSelector("#inventario-tecnologico-cc-empresa");
+    const opciones = await page.locator("#inventario-tecnologico-cc-empresa option").allInnerTexts();
+    exigir(JSON.stringify(opciones) === JSON.stringify(["— Sin indicar —", "Lukmar", "EQ Soluciones", "Provexpo"]), JSON.stringify(opciones));
+    exigir(await page.inputValue("#inventario-tecnologico-cc-empresa") === "", "no empieza sin indicar");
+    await cerrarModales(page);
+    await cambiarCustodioDesdeTabla(page, 2, { nombre: "[PRUEBA] Rosa Ortiz", cargo: "Pasante", empresa: "EQ Soluciones" });
+    await page.waitForSelector(".inventario-tecnologico-detail-profile-cargo");
+    const rpc = (await page.evaluate(()=>window.__ESCRITURAS__)).filter(e=>e.rpc === "f_cambiar_custodio");
+    exigir(rpc.length === 1 && rpc[0].args.p_empresa_custodio === "EQ Soluciones" && rpc[0].args.p_activo_id === 2, JSON.stringify(rpc));
+    exigir((await escrituras(page, "historial_custodia", "update")).length === 0, "hizo un segundo paso con la 016");
+    const v = await vigenteDe(page, 2);
+    exigir(v.length === 1 && v[0].nombre === "[PRUEBA] Rosa Ortiz" && v[0].empresa_custodio === "EQ Soluciones", JSON.stringify(v));
+    exigir((await texto(page, ".inventario-tecnologico-detail-profile-cargo")).trim() === "Pasante · EQ Soluciones", await texto(page, ".inventario-tecnologico-detail-profile-cargo"));
+    exigir(await page.evaluate(async ()=>(await import("/assets/js/inventario-tecnologico/nucleo/estado.js")).state.hay016) === true, "no recordó que hay 016");
+    await cerrarModales(page);
+  });
+  await verificar("v22: sin indicar la empresa, f_cambiar_custodio se llama como antes (sin p_empresa_custodio) y el tramo queda sin empresa", async ()=>{
+    await cambiarCustodioDesdeTabla(page, 4, { nombre: "[PRUEBA] Bodega" });
+    await page.waitForSelector(".inventario-tecnologico-detail-profile-cargo");
+    const rpc = (await page.evaluate(()=>window.__ESCRITURAS__)).filter(e=>e.rpc === "f_cambiar_custodio" && e.args.p_activo_id === 4);
+    exigir(rpc.length === 1 && !("p_empresa_custodio" in rpc[0].args), JSON.stringify(rpc));
+    const v = await vigenteDe(page, 4);
+    exigir(v.length === 1 && v[0].empresa_custodio === null, JSON.stringify(v));
+    await cerrarModales(page);
+  });
+  await verificar("v22: «Editar tramo» trae la empresa elegida y la cambia (también a «sin indicar»)", async ()=>{
+    await page.evaluate(async ()=>{ (await import("/assets/js/inventario-tecnologico/ui/detalle/vista.js")).abrirDetalle(5); });
+    await page.click('[data-editar-tramo="0"]');
+    await page.waitForSelector("#inventario-tecnologico-et-empresa");
+    exigir(await page.inputValue("#inventario-tecnologico-et-empresa") === "Provexpo", await page.inputValue("#inventario-tecnologico-et-empresa"));
+    await page.selectOption("#inventario-tecnologico-et-empresa", "Lukmar");
+    await page.click("#inventario-tecnologico-btn-guardar-tramo");
+    await page.waitForFunction(()=>window.__ESCRITURAS__.some(e=>e.tabla === "historial_custodia" && e.op === "update"));
+    const upd = await escrituras(page, "historial_custodia", "update");
+    exigir(upd.length === 1 && upd[0].parche.empresa_custodio === "Lukmar" && upd[0].filas[0].id === 5, JSON.stringify(upd));
+    await page.click('[data-editar-tramo="0"]');
+    await page.waitForSelector("#inventario-tecnologico-et-empresa");
+    await page.selectOption("#inventario-tecnologico-et-empresa", "");
+    await page.click("#inventario-tecnologico-btn-guardar-tramo");
+    await page.waitForFunction(()=>window.__ESCRITURAS__.filter(e=>e.tabla === "historial_custodia" && e.op === "update").length === 2);
+    exigir((await db(page, "historial_custodia")).find(t=>t.id === 5).empresa_custodio === null, "no quedó sin empresa");
+    await cerrarModales(page);
+  });
+  await verificar("v22: «Pendientes de firma» e «Historial por custodio» muestran la empresa", async ()=>{
+    await page.click("#inventario-tecnologico-btn-pendientes-firma");
+    await page.waitForSelector(".inventario-tecnologico-modal table");
+    const th = await page.locator(".inventario-tecnologico-modal table th").allTextContents(); // sin el text-transform del CSS
+    const fila = await page.locator(".inventario-tecnologico-modal table tbody tr").first().innerText();
+    exigir(th.includes("Empresa") && /María López\s+Contadora\s+Lukmar/.test(fila), JSON.stringify(th) + " / " + fila);
+    await cerrarModales(page);
+    await page.click("#inventario-tecnologico-btn-historial-custodio");
+    await page.fill("#inventario-tecnologico-hc-buscar", "Juan");
+    await page.waitForSelector("#inventario-tecnologico-hc-resultados table");
+    const th2 = await page.locator("#inventario-tecnologico-hc-resultados table th").allTextContents();
+    exigir(th2.includes("Empresa") && /EQ Soluciones/.test(await texto(page, "#inventario-tecnologico-hc-resultados table tbody")), JSON.stringify(th2));
+    await cerrarModales(page);
+  });
+  await verificar("sin errores de JavaScript (empresa del custodio, con la 016)", async ()=>{ exigir(errores.length === 0, errores.join(" | ")); });
+  await context.close();
+
+  // ---------- sin la 016: el segundo paso
+  ({ context, page, errores } = await abrirApp(browser, base, fixtureExcel({ m016: false })));
+  await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+  const llamadasCustodio = page=>page.evaluate(()=>(window.__RPC__ || []).filter(r=>r.nombre === "f_cambiar_custodio").map(r=>"p_empresa_custodio" in r.args ? "con" : "sin"));
+  await verificar("v22 sin la 016: con empresa, prueba la 016 (PGRST202), llama f_cambiar_custodio sin el parámetro y pone la empresa en el tramo vigente; recuerda que no hay 016", async ()=>{
+    await cambiarCustodioDesdeTabla(page, 2, { nombre: "[PRUEBA] Rosa Ortiz", empresa: "Lukmar" });
+    await page.waitForSelector(".inventario-tecnologico-detail-profile-cargo");
+    exigir(JSON.stringify(await llamadasCustodio(page)) === '["con","sin"]', JSON.stringify(await llamadasCustodio(page)));
+    const rpc = (await page.evaluate(()=>window.__ESCRITURAS__)).filter(e=>e.rpc === "f_cambiar_custodio");
+    exigir(rpc.length === 1 && !("p_empresa_custodio" in rpc[0].args), JSON.stringify(rpc));
+    const upd = await escrituras(page, "historial_custodia", "update");
+    const v = await vigenteDe(page, 2);
+    exigir(upd.length === 1 && upd[0].parche.empresa_custodio === "Lukmar" && upd[0].filas.length === 1 && upd[0].filas[0].id === v[0].id, JSON.stringify(upd));
+    exigir(v.length === 1 && v[0].empresa_custodio === "Lukmar" && v[0].nombre === "[PRUEBA] Rosa Ortiz", JSON.stringify(v));
+    exigir(await page.evaluate(async ()=>(await import("/assets/js/inventario-tecnologico/nucleo/estado.js")).state.hay016) === false, "no recordó que falta la 016");
+    await cerrarModales(page);
+  });
+  await verificar("v22 sin la 016: el segundo cambio va directo con el segundo paso (no vuelve a probar la 016)", async ()=>{
+    await cambiarCustodioDesdeTabla(page, 4, { nombre: "[PRUEBA] Bodega", empresa: "Provexpo" });
+    await page.waitForSelector(".inventario-tecnologico-detail-profile-cargo");
+    exigir(JSON.stringify(await llamadasCustodio(page)) === '["con","sin","sin"]', JSON.stringify(await llamadasCustodio(page)));
+    const v = await vigenteDe(page, 4);
+    exigir(v.length === 1 && v[0].empresa_custodio === "Provexpo", JSON.stringify(v));
+    await cerrarModales(page);
+  });
+  await verificar("sin errores de JavaScript (empresa del custodio, sin la 016)", async ()=>{ exigir(errores.length === 0, errores.join(" | ")); });
+  await context.close();
+
+  // ---------- la base sin la columna (como un proyecto nuevo sin la 016)
+  ({ context, page, errores } = await abrirApp(browser, base, fixtureExcel({ empresa: false, m016: false }), { jszipReal: true }));
+  await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+  await verificar("v22 sin la columna: ni la columna en la tabla, ni «Empresa» en los formularios, y f_cambiar_custodio como antes", async ()=>{
+    await page.click("#inventario-tecnologico-btn-columnas");
+    await page.waitForSelector("#inventario-tecnologico-lista-cols");
+    exigir(await cuenta(page, '[data-col-toggle="empresacustodio"]') === 0, "ofrece la columna");
+    await cerrarModales(page);
+    await page.click('[data-action="custodio"][data-id="2"]');
+    await page.waitForSelector("#inventario-tecnologico-cc-nombre");
+    exigir(await cuenta(page, "#inventario-tecnologico-cc-empresa") === 0, "el formulario pide la empresa");
+    await cerrarModales(page);
+    await cambiarCustodioDesdeTabla(page, 2, { nombre: "[PRUEBA] Rosa Ortiz" });
+    await page.waitForSelector(".inventario-tecnologico-detail-profile-cargo");
+    const rpc = (await page.evaluate(()=>window.__ESCRITURAS__)).filter(e=>e.rpc === "f_cambiar_custodio");
+    exigir(rpc.length === 1 && !("p_empresa_custodio" in rpc[0].args), JSON.stringify(rpc));
+    await page.click('[data-editar-tramo="0"]');
+    await page.waitForSelector("#inventario-tecnologico-et-nombre");
+    exigir(await cuenta(page, "#inventario-tecnologico-et-empresa") === 0, "«Editar tramo» pide la empresa");
+    await cerrarModales(page);
+  });
+  await verificar("v22 sin la columna: el Excel «Todo» sale sin «Empresa custodio» y el historial con sus 7 columnas", async ()=>{
+    const x = await descargarExcel(page, "todo");
+    exigir(!x.tablas.some(t=>t.columnas.includes("Empresa custodio")), x.tablas.map(t=>t.columnas.join("|")).join(" / "));
+    exigir(x.historial.columnas.length === 7 && x.historial.ref.startsWith("A3:G"), x.historial.columnas.join("|") + " " + x.historial.ref);
+  });
+  await verificar("sin errores de JavaScript (base sin la columna de la empresa)", async ()=>{ exigir(errores.length === 0, errores.join(" | ")); });
+  await context.close();
+}
+
+// v22 publica lo ya hecho de la 015 apagado: sin la migración, la app no la
+// ve (pedir la columna ssids da 42703) y el mapa funciona como en la v21.
+async function escenarioSin015(browser, base){
+  for(const m015 of [false, true]){
+    const fx = fixtureCapa3({ m014: true });
+    fx.m015 = m015;
+    const { context, page, errores } = await abrirApp(browser, base, fx);
+    await page.click(SEL.tab("mapa"));
+    await page.waitForSelector(".leaflet-marker-icon", { timeout: 8000 });
+    await verificar(`v22 ${m015 ? "con" : "sin"} la 015: la app ${m015 ? "la detecta" : "no la ve"} (haySsidYPuertos) y el mapa se dibuja`, async ()=>{
+      const r = await page.evaluate(async ()=>({ ssid: (await import("/assets/js/inventario-tecnologico/nucleo/datos-mapa.js")).haySsidYPuertos(), marcadores: document.querySelectorAll(".leaflet-marker-icon").length }));
+      exigir(r.ssid === m015 && r.marcadores > 0, JSON.stringify(r));
+    });
+    await verificar(`v22 ${m015 ? "con" : "sin"} la 015: sin errores de JavaScript`, async ()=>{ exigir(errores.length === 0, errores.join(" | ")); });
+    await context.close();
+  }
+}
+
 // ------------------------------------------------------------------ main
 const srv = await servir(RAIZ);
 const base = `http://127.0.0.1:${srv.address().port}`;
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 try{
   // SOLO=plano (u otro nombre) corre un solo escenario, para depurar.
-  const escenarios = { admin: escenarioAdmin, permisos: escenarioPermisos, fallas: escenarioFallas, celular: escenarioCelular, plano: escenarioPlano, torre: escenarioTorre, red: escenarioRed, medio: escenarioMedio, lote: escenarioLote, redes: escenarioRedes, piscinas: escenarioPiscinas, servidor: escenarioServidor, herencia: escenarioHerencia, pantalla: escenarioPantalla, activo: escenarioActivo, campos: escenarioCampos, sin012: escenarioSin012, vacias: escenarioVacias, grosor0: escenarioGrosorCero, filtros: escenarioFiltros, solo: escenarioSoloTabla, buscar: escenarioBuscar, franjas: escenarioFranjas, tooltip: escenarioTooltip, cobertura: escenarioCobertura, tarjeta: escenarioTarjeta, todos: escenarioTodos, capa3: escenarioCapa3, visitante: escenarioVisitante, cableado: escenarioCableado, bolitas: escenarioBolitas, cifras: escenarioCifras, lineas: escenarioLineas };
+  const escenarios = { admin: escenarioAdmin, permisos: escenarioPermisos, fallas: escenarioFallas, celular: escenarioCelular, plano: escenarioPlano, torre: escenarioTorre, red: escenarioRed, medio: escenarioMedio, lote: escenarioLote, redes: escenarioRedes, piscinas: escenarioPiscinas, servidor: escenarioServidor, herencia: escenarioHerencia, pantalla: escenarioPantalla, activo: escenarioActivo, campos: escenarioCampos, sin012: escenarioSin012, vacias: escenarioVacias, grosor0: escenarioGrosorCero, filtros: escenarioFiltros, solo: escenarioSoloTabla, buscar: escenarioBuscar, franjas: escenarioFranjas, tooltip: escenarioTooltip, cobertura: escenarioCobertura, tarjeta: escenarioTarjeta, todos: escenarioTodos, capa3: escenarioCapa3, visitante: escenarioVisitante, cableado: escenarioCableado, bolitas: escenarioBolitas, cifras: escenarioCifras, lineas: escenarioLineas, excel: escenarioExcel, empresa: escenarioEmpresa, sin015: escenarioSin015 };
   // SOLO=plano o SOLO=plano,torre (varios, separados por comas).
   const solo = process.env.SOLO ? process.env.SOLO.split(",").map(x=>x.trim()).filter(Boolean) : null;
   for(const [nombre, fn] of Object.entries(escenarios)) if(!solo || solo.includes(nombre)) await fn(browser, base);

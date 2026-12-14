@@ -43,6 +43,15 @@
 // Como en la base real, tipos_activo, propiedad_opciones, estado_opciones y
 // tipos_ubicacion no tienen "id": filtrar por una columna que no existe da
 // el error 42703.
+// De la 015 (fixture.m015): sin ella, pedir equipos_radioenlace.ssids / puertos /
+// puerto_servidor o tipos_equipo_red.lleva_ssid / tiene_puertos da 42703 y
+// escribirlas, PGRST204 (v22 publica lo de la 015 apagado).
+// v22: historial_custodia.empresa_custodio (fixture.empresaCustodio, o si algún
+// tramo del fixture la trae), con su regla (Lukmar, EQ Soluciones, Provexpo o
+// nula; si no, 23514). Sin la columna: 42703 al pedirla y PGRST204 al
+// escribirla. De la 016 (fixture.m016): f_cambiar_custodio recibe
+// p_empresa_custodio; sin ella, llamarla con ese parámetro da PGRST202. La
+// función cierra el tramo vigente y abre uno nuevo, como la de la base.
 // Las reglas de la base en sí se prueban contra Supabase de verdad
 // (db/pruebas/mapa_pruebas_reglas_rls.sql), no aquí.
 (function(){
@@ -65,6 +74,30 @@
   const COLUMNAS_013 = { equipos_radioenlace: ["radio_cobertura_m", "azimut_cobertura", "apertura_cobertura"], tipos_equipo_red: ["icono_svg"] };
   const hay014 = !!fixture.m014;
   const COLUMNAS_014 = { equipos_radioenlace: ["modo_red"], tipos_equipo_red: ["modo_red", "hace_radio", "lleva_cobertura"], redes: ["rangos_ip"] };
+  const hay015 = !!fixture.m015;
+  const COLUMNAS_015 = { equipos_radioenlace: ["ssids", "puertos", "puerto_servidor"], tipos_equipo_red: ["lleva_ssid", "tiene_puertos"] };
+  const hayEmpresa = fixture.empresaCustodio !== undefined ? !!fixture.empresaCustodio : !!(fixture.tablas && (fixture.tablas.historial_custodia || []).some(t=>t && "empresa_custodio" in t));
+  const hay016 = !!fixture.m016;
+  const EMPRESAS_CUSTODIO = ["Lukmar", "EQ Soluciones", "Provexpo"];
+  // Las columnas que no existen en la base del fixture (sin su migración).
+  const COLUMNAS_FALTANTES = { ...(hay015 ? {} : COLUMNAS_015), ...(hayEmpresa ? {} : { historial_custodia: ["empresa_custodio"] }) };
+  function columnaFaltante(t, op, sel, datos){
+    const cols = COLUMNAS_FALTANTES[t];
+    if(!cols) return null;
+    if(op === "select"){
+      const c = cols.find(k=>new RegExp(`\\b${k}\\b`).test(String(sel)));
+      return c ? { code:"42703", message:`column ${t}.${c} does not exist` } : null;
+    }
+    if(op !== "insert" && op !== "update" && op !== "upsert") return null;
+    const filas = Array.isArray(datos) ? datos : [datos];
+    const c = cols.find(k=>filas.some(f=>f && k in f));
+    return c ? { code:"PGRST204", message:`Could not find the '${c}' column of '${t}' in the schema cache` } : null;
+  }
+  function validarEmpresa(t, f){
+    if(t !== "historial_custodia" || !hayEmpresa || !f) return;
+    const v = f.empresa_custodio;
+    if(v !== null && v !== undefined && !EMPRESAS_CUSTODIO.includes(v)) throw { code:"23514", message:'new row for relation "historial_custodia" violates check constraint "historial_custodia_empresa_custodio_check"' };
+  }
   const COLUMNAS_REALES = {
     tipos_activo: ["nombre","icono_svg","color","campos_pertinentes","orden","creado_en","creado_por","activo", ...(hay012 ? ["campos_obligatorios"] : [])],
     propiedad_opciones: ["valor","etiqueta","orden","activo","creado_en","creado_por"],
@@ -434,6 +467,8 @@
       if(this.t === "piscinas" && !hay009) return { data: null, error: { code:"PGRST205", message:"Could not find the table 'public.piscinas' in the schema cache" }, count: null };
       if(this.t === "campos_activo" && !hay012) return { data: null, error: { code:"PGRST205", message:"Could not find the table 'public.campos_activo' in the schema cache" }, count: null };
       if(this.errorColumna) return { data: null, error: this.errorColumna, count: null };
+      const faltante = columnaFaltante(this.t, this.op, this.sel, this.datos);
+      if(faltante) return { data: null, error: faltante, count: null };
       const sin012 = (this.op === "insert" || this.op === "update") ? columnas012SinMigracion(this.t, this.datos) : null;
       if(sin012) return { data: null, error: sin012, count: null };
       if(this.t === "equipos_radioenlace" && !hay008 && this.op === "select" && /\bmedio\b/.test(String(this.sel))) return { data: null, error: { code:"42703", message:"column equipos_radioenlace.medio does not exist" }, count: null };
@@ -465,6 +500,7 @@
             if(TABLAS_CON_ID.includes(this.t) && fila.id === undefined) fila.id = siguienteId(this.t);
             if(this.t === "ubicaciones"){ fila.fotos ||= []; if(fila.activa === undefined) fila.activa = true; }
             if(this.t === "historial_ubicacion"){ if(fila.hasta === undefined) fila.hasta = null; if(!fila.desde) fila.desde = hoy; antesDeInsertarTramo(fila); }
+            validarEmpresa(this.t, fila);
             if(this.t === "tipos_ubicacion" && fila.activo === undefined) fila.activo = true;
             if(this.t === "equipos_radioenlace"){ if(fila.servidor_id === undefined) fila.servidor_id = null; if(hay008 && fila.medio === undefined) fila.medio = null; if(hay014 && fila.modo_red === undefined) fila.modo_red = null; validarJerarquia(fila); validar008(this.t, fila); validar013(this.t, fila); validar014(this.t, fila); }
             if(this.t === "tipos_equipo_red"){ if(hay014){ fila.modo_red ??= "elegir"; fila.hace_radio ??= false; fila.lleva_cobertura ??= false; } validar013(this.t, fila); validar014(this.t, fila); }
@@ -498,6 +534,7 @@
               revisarUnicos(nueva, r);
             }
             if(this.t === "campos_activo") validarCampo(nueva, r.id);
+            validarEmpresa(this.t, nueva);
             if(this.t === "equipos_radioenlace" && "servidor_id" in this.datos) validarJerarquia(nueva);
             if(this.t === "enlaces_respaldo") validarRespaldo(nueva, r.id);
             if(this.t === "planos_mapa") validarPlano(nueva);
@@ -560,11 +597,37 @@
     }
   }
 
+  // f_cambiar_custodio de la 004 (y, con la 016, con p_empresa_custodio).
+  function cambiarCustodioStub(args){
+    if("p_empresa_custodio" in args && !hay016){
+      return { data: null, error: { code: "PGRST202", message: "Could not find the function public.f_cambiar_custodio(p_activo_id, p_cargo, p_empresa_custodio, p_fecha, p_nombre, p_observacion_devolucion, p_observacion_entrega, p_tipo_custodio, p_tipo_devolucion, p_tipo_entrega) in the schema cache", hint: "Perhaps you meant to call the function public.f_cambiar_custodio(p_activo_id, p_cargo, p_fecha, p_nombre, p_observacion_devolucion, p_observacion_entrega, p_tipo_custodio, p_tipo_devolucion, p_tipo_entrega)" } };
+    }
+    if(!puede("cambiar_custodio")) return { data: null, error: { code: "42501", message: 'new row violates row-level security policy for table "historial_custodia"' } };
+    const empresa = hay016 && typeof args.p_empresa_custodio === "string" && args.p_empresa_custodio.trim() !== "" ? args.p_empresa_custodio.trim() : null;
+    try{ validarEmpresa("historial_custodia", { empresa_custodio: empresa }); }
+    catch(e){ return { data: null, error: e }; }
+    escrituras.push({ rpc: "f_cambiar_custodio", args });
+    const fecha = args.p_fecha || hoy;
+    const tramos = tabla("historial_custodia").filter(t=>t.activo_id === args.p_activo_id);
+    for(const t of tramos.filter(x=>x.hasta === null)){
+      t.hasta = fecha;
+      if(args.p_tipo_devolucion) t.tipo_devolucion = args.p_tipo_devolucion;
+      if(args.p_observacion_devolucion) t.observacion_devolucion = args.p_observacion_devolucion;
+    }
+    const nuevo = { id: siguienteId("historial_custodia"), activo_id: args.p_activo_id, orden: (tramos.length ? Math.min(...tramos.map(t=>Number(t.orden) || 1)) : 1) - 1,
+      tipo_custodio: args.p_tipo_custodio, nombre: args.p_nombre, cargo: args.p_cargo ?? null, desde: fecha, hasta: null,
+      tipo_entrega: args.p_tipo_entrega ?? null, tipo_devolucion: null, observacion_entrega: args.p_observacion_entrega ?? null, observacion_devolucion: null };
+    if(hayEmpresa) nuevo.empresa_custodio = empresa;
+    tabla("historial_custodia").push(nuevo);
+    return { data: null, error: null };
+  }
+
   const PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
   function crearCliente(){
     return {
       from: t=>new Consulta(t),
       rpc: async (nombre, args)=>{
+        (window.__RPC__ ||= []).push({ nombre, args: copia(args || {}) }); // todas las llamadas, también las que fallan
         if(fallas[`rpc:${nombre}`]) return { data: null, error: fallas[`rpc:${nombre}`] };
         // Solo lectura (migración 004): no se anota como escritura.
         if(nombre === "version_nombres_equipos"){
@@ -578,6 +641,7 @@
           const e = (puede("ver_listado") || puede("ver_mapa")) ? tabla("equipos_radioenlace").find(x=>x.activo_id === args.p_activo_id) : null;
           return { data: e ? [{ id: e.id, nombre: e.nombre, ubicacion_id: e.ubicacion_id }] : [], error: null };
         }
+        if(nombre === "f_cambiar_custodio") return cambiarCustodioStub(args || {});
         escrituras.push({ rpc: nombre, args });
         return { data: null, error: null };
       },

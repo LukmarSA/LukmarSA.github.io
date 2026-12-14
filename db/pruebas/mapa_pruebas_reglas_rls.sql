@@ -1,5 +1,5 @@
 -- =====================================================================
--- Pruebas de las reglas del mapa y de los activos (migraciones 002 a 004, 006 a 014) contra la base
+-- Pruebas de las reglas del mapa y de los activos (migraciones 002 a 004, 006 a 016) contra la base
 -- REAL, sin dejar rastro. Sirven antes y después de correr la 005.
 -- =====================================================================
 -- Todo corre dentro de un único bloque DO que termina con RAISE EXCEPTION:
@@ -114,6 +114,28 @@ DECLARE
   z_m      integer;
   z_txt    text;
   z_nom    text;
+  q_u      bigint;
+  q_u2     bigint;
+  q_sw     bigint;
+  q_ap     bigint;
+  q_c1     bigint;
+  q_c2     bigint;
+  q_c3     bigint;
+  q_o1     bigint;
+  q_o2     bigint;
+  q_s2     bigint;
+  q_hijo   bigint;
+  q_n      integer;
+  q_m      integer;
+  q_txt    text;
+  q_nom    text;
+  q_caso   text;
+  em_n     integer;
+  em_m     integer;
+  em_nuevo integer;
+  em_baja  bigint;
+  em_txt   text;
+  em_txt2  text;
 BEGIN
   IF to_regprocedure('public.equipo_radio_de_activo(integer)') IS NULL THEN
     RAISE EXCEPTION 'Falta la migración 004 (public.equipo_radio_de_activo no existe): aplícala antes de correr estas pruebas.';
@@ -644,6 +666,87 @@ BEGIN
   SELECT count(*) INTO v_n FROM pg_proc
    WHERE pronamespace = 'public'::regnamespace AND proname IN ('f_cambiar_custodio', 'f_liberar_custodio') AND prosrc ILIKE '%current_date%';
   r := r || jsonb_build_object('t', 'K4 f_cambiar_custodio y f_liberar_custodio ya no usan current_date (UTC)', 'ok', v_n = 0, 'det', format('funciones con current_date: %s', v_n));
+
+  -- ================= E. Migración 016: la empresa del custodio =================
+  -- Usa el activo de la sección K (v_hc), que quedó sin custodio vigente.
+  PERFORM set_config('role', 'postgres', true);
+  IF to_regprocedure('public.f_cambiar_custodio(integer, text, text, text, date, text, text, text, text, text)') IS NULL THEN
+    r := r || jsonb_build_object('t', 'E0 migración 016 aplicada (f_cambiar_custodio recibe p_empresa_custodio)', 'ok', false, 'det', 'falta correr db/migraciones/016_empresa_custodio.sql');
+  ELSE
+    SELECT count(*) INTO em_n FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'f_cambiar_custodio';
+    SELECT count(*) INTO em_m FROM pg_constraint WHERE conrelid = 'public.historial_custodia'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%empresa_custodio%';
+    SELECT format('%s/%s', data_type, is_nullable) INTO em_txt FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'historial_custodia' AND column_name = 'empresa_custodio';
+    r := r || jsonb_build_object('t', 'E0 migración 016: una sola f_cambiar_custodio (la de 10 parámetros, que se llama con sesión), la columna empresa_custodio (texto, nula) con su regla, y las bajas la nombran',
+      'ok', em_n = 1 AND em_m >= 1 AND em_txt = 'text/YES'
+        AND position('empresa_custodio' in (SELECT prosrc FROM pg_proc WHERE oid = 'public.f_dar_baja(integer, text)'::regprocedure)) > 0
+        AND position('empresa_custodio' in (SELECT prosrc FROM pg_proc WHERE oid = 'public.f_restaurar_baja(bigint)'::regprocedure)) > 0
+        AND has_function_privilege('authenticated', 'public.f_cambiar_custodio(integer, text, text, text, date, text, text, text, text, text)', 'EXECUTE'),
+      'det', format('versiones %s, reglas %s, columna %s', em_n, em_m, coalesce(em_txt, 'no existe')));
+
+    -- El registrador (sección K: cambiar_custodio sin editar_historial).
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_visit, 'role', 'authenticated')::text, true);
+    PERFORM set_config('role', 'authenticated', true);
+    BEGIN
+      PERFORM public.f_cambiar_custodio(v_hc, 'persona', '[TE] Con empresa', 'Prueba', v_hoy, 'simple', NULL, 'simple', NULL, 'EQ Soluciones');
+      SELECT empresa_custodio INTO em_txt FROM public.historial_custodia WHERE activo_id = v_hc AND hasta IS NULL;
+      r := r || jsonb_build_object('t', 'E1 el registrador cambia de custodio con la empresa: el tramo nuevo la guarda', 'ok', em_txt IS NOT DISTINCT FROM 'EQ Soluciones', 'det', format('activo %s: %s', v_hc, coalesce(em_txt, 'NULL')));
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'E1 el registrador cambia de custodio con la empresa: el tramo nuevo la guarda', 'ok', false, 'det', format('activo %s: ', v_hc) || SQLSTATE || ' ' || SQLERRM);
+    END;
+    BEGIN
+      -- Con los 9 parámetros de antes (como la app v21) y con solo espacios.
+      PERFORM public.f_cambiar_custodio(v_hc, 'area', '[TE] Sin empresa', NULL, v_hoy, 'simple', NULL, 'simple', NULL);
+      SELECT count(*) INTO em_n FROM public.historial_custodia WHERE activo_id = v_hc AND hasta IS NULL AND nombre = '[TE] Sin empresa' AND empresa_custodio IS NULL;
+      SELECT count(*) INTO em_m FROM public.historial_custodia WHERE activo_id = v_hc AND nombre = '[TE] Con empresa' AND hasta = v_hoy AND empresa_custodio = 'EQ Soluciones';
+      PERFORM public.f_cambiar_custodio(v_hc, 'persona', '[TE] Vacía', NULL, v_hoy, 'simple', NULL, 'simple', NULL, '   ');
+      SELECT count(*) INTO em_nuevo FROM public.historial_custodia WHERE activo_id = v_hc AND hasta IS NULL AND nombre = '[TE] Vacía' AND empresa_custodio IS NULL;
+      r := r || jsonb_build_object('t', 'E2 sin la empresa (como la app v21) o con solo espacios, el tramo nuevo queda sin empresa y el que se cierra conserva la suya',
+        'ok', em_n = 1 AND em_m = 1 AND em_nuevo = 1, 'det', format('sin el parámetro %s, el cerrado %s, con espacios %s', em_n, em_m, em_nuevo));
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'E2 sin la empresa (como la app v21) o con solo espacios, el tramo nuevo queda sin empresa y el que se cierra conserva la suya', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+    BEGIN
+      PERFORM public.f_cambiar_custodio(v_hc, 'persona', '[TE] Otra', NULL, v_hoy, 'simple', NULL, 'simple', NULL, 'Otra S.A.');
+      r := r || jsonb_build_object('t', 'E3 una empresa fuera de la regla se rechaza (23514) sin cerrar el tramo vigente', 'ok', false, 'det', 'se aceptó');
+    EXCEPTION WHEN others THEN
+      em_txt := SQLSTATE || ' ' || SQLERRM;
+      SELECT count(*) INTO em_n FROM public.historial_custodia WHERE activo_id = v_hc AND hasta IS NULL AND nombre = '[TE] Vacía';
+      r := r || jsonb_build_object('t', 'E3 una empresa fuera de la regla se rechaza (23514) sin cerrar el tramo vigente', 'ok', left(em_txt, 5) = '23514' AND em_n = 1, 'det', em_txt);
+    END;
+    BEGIN
+      -- Quien puede cambiar de custodio pone la empresa del tramo vigente (la app sin la 016 lo hace así).
+      UPDATE public.historial_custodia SET empresa_custodio = 'Provexpo' WHERE activo_id = v_hc AND hasta IS NULL;
+      GET DIAGNOSTICS em_n = ROW_COUNT;
+      UPDATE public.historial_custodia SET empresa_custodio = 'Lukmar' WHERE activo_id = v_hc AND hasta IS NOT NULL;
+      GET DIAGNOSTICS em_m = ROW_COUNT;
+      r := r || jsonb_build_object('t', 'E4 el registrador pone la empresa del tramo vigente (1 fila) pero no la de los cerrados (0 filas)', 'ok', em_n = 1 AND em_m = 0, 'det', format('vigente %s, cerrados %s', em_n, em_m));
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'E4 el registrador pone la empresa del tramo vigente (1 fila) pero no la de los cerrados (0 filas)', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+
+    PERFORM set_config('role', 'postgres', true);
+    BEGIN
+      SELECT string_agg(nombre || '=' || coalesce(empresa_custodio, '-'), ', ' ORDER BY orden) INTO em_txt FROM public.historial_custodia WHERE activo_id = v_hc;
+      PERFORM public.f_dar_baja(v_hc, '[TE] prueba empresa');
+      SELECT id INTO em_baja FROM public.bajas WHERE (activo->>'id')::int = v_hc ORDER BY id DESC LIMIT 1;
+      em_nuevo := public.f_restaurar_baja(em_baja);
+      SELECT string_agg(nombre || '=' || coalesce(empresa_custodio, '-'), ', ' ORDER BY orden) INTO em_txt2 FROM public.historial_custodia WHERE activo_id = em_nuevo;
+      r := r || jsonb_build_object('t', 'E5 dar de baja y restaurar conserva la empresa de cada tramo (y las vacías)',
+        'ok', em_txt IS NOT NULL AND em_txt = em_txt2 AND em_txt LIKE '%=EQ Soluciones%' AND em_txt LIKE '%=Provexpo%' AND em_txt LIKE '%=-%', 'det', format('antes: %s | después: %s', em_txt, em_txt2));
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'E5 dar de baja y restaurar conserva la empresa de cada tramo (y las vacías)', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+    BEGIN
+      -- Una baja de antes de la 016: su copia no trae la empresa.
+      INSERT INTO public.bajas (activo, motivo) VALUES (jsonb_build_object('propiedad', 'lukmar', 'marca', '[TE] Vieja', 'historial_custodia',
+        jsonb_build_array(jsonb_build_object('orden', 1, 'tipo_custodio', 'persona', 'nombre', '[TE] Vieja', 'desde', v_hoy - 30))), '[TE] baja de antes') RETURNING id INTO em_baja;
+      em_nuevo := public.f_restaurar_baja(em_baja);
+      SELECT count(*) INTO em_n FROM public.historial_custodia WHERE activo_id = em_nuevo AND empresa_custodio IS NULL AND nombre = '[TE] Vieja';
+      r := r || jsonb_build_object('t', 'E6 una baja de antes de la 016 (sin la empresa en la copia) se restaura con el tramo sin empresa', 'ok', em_n = 1, 'det', format('tramos sin empresa: %s', em_n));
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'E6 una baja de antes de la 016 (sin la empresa en la copia) se restaura con el tramo sin empresa', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+  END IF;
 
   -- ================= P. Migración 006: capa Plano (planos_mapa) =================
   PERFORM set_config('role', 'postgres', true);
@@ -1697,6 +1800,207 @@ BEGIN
     SELECT count(*) INTO z_n FROM public.auditoria WHERE accion = 'UPDATE_equipos_radioenlace' AND detalle IN (format('equipos_radioenlace: actualizado id=%s', z_a), format('equipos_radioenlace: actualizado id=%s', z_s)) AND fecha >= now() - interval '1 minute';
     SELECT count(*) INTO z_m FROM public.auditoria WHERE accion = 'UPDATE_redes' AND detalle = format('redes: actualizado id=%s', z_red) AND fecha >= now() - interval '1 minute';
     r := r || jsonb_build_object('t', 'Y9 los cambios de modo y de rangos quedan en la auditoría', 'ok', z_n >= 3 AND z_m >= 1, 'det', format('equipos %s, redes %s', z_n, z_m));
+  END IF;
+
+  -- ================= Z. Migración 015: SSID, puertos y eliminar tipos =================
+  PERFORM set_config('role', 'postgres', true);
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'equipos_radioenlace' AND column_name = 'ssids') THEN
+    r := r || jsonb_build_object('t', 'Z0 migración 015 aplicada (equipos_radioenlace.ssids existe)', 'ok', false, 'det', 'falta correr db/migraciones/015_ssid_puertos_y_eliminar_tipos.sql');
+  ELSE
+    SELECT count(*) INTO q_n FROM information_schema.columns WHERE table_schema = 'public'
+       AND ((table_name = 'equipos_radioenlace' AND column_name IN ('ssids', 'puertos', 'puerto_servidor'))
+         OR (table_name = 'tipos_equipo_red' AND column_name IN ('lleva_ssid', 'tiene_puertos')));
+    SELECT count(*) INTO q_m FROM pg_constraint WHERE conname IN ('equipos_radioenlace_ssids_validos', 'equipos_radioenlace_puertos_validos', 'equipos_radioenlace_puerto_servidor_valido');
+    SELECT format('%s/%s/%s/%s/%s',
+        (SELECT confdeltype FROM pg_constraint WHERE conname = 'equipos_radioenlace_tipo_fk'),
+        (SELECT confdeltype FROM pg_constraint WHERE conname = 'ubicaciones_tipo_fkey'),
+        to_regclass('public.equipos_radioenlace_puerto_unico') IS NOT NULL,
+        (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_equipos_radioenlace_puertos'),
+        (SELECT pg_get_triggerdef(oid) LIKE '%AFTER DELETE OR UPDATE OF valor, etiqueta, genero%' FROM pg_trigger WHERE tgname = 'trg_tipos_equipo_red_nombres_al_dia')) INTO q_txt;
+    r := r || jsonb_build_object('t', 'Z0 migración 015: 5 columnas, 3 reglas, el índice de puertos, su trigger; la FK del tipo de equipo con SET NULL, la de ubicación sin acción y el recálculo al borrar un tipo',
+      'ok', q_n = 5 AND q_m = 3 AND q_txt = 'n/a/t/1/t'
+        AND to_regprocedure('public.eliminar_tipo_equipo(text, text)') IS NOT NULL AND to_regprocedure('public.eliminar_tipo_ubicacion(text, text)') IS NOT NULL,
+      'det', format('columnas %s, reglas %s, %s', q_n, q_m, q_txt));
+    -- Lo de la prueba: tipos propios, una ubicación con su tipo y otro sin uso.
+    INSERT INTO public.tipos_equipo_red (valor, etiqueta, genero, orden, lleva_ssid, tiene_puertos) VALUES
+      ('tz_ap', '[TZ] AP', 'm', 911, true, false),
+      ('tz_sw', '[TZ] Switch', 'm', 912, false, true),
+      ('tz_otro', '[TZ] Otro', 'm', 913, false, false),
+      ('tz_iny', '[TZ] Inyector', 'm', 914, false, false),
+      ('tz_cam', '[TZ] Cam', 'f', 915, false, false);
+    INSERT INTO public.tipos_ubicacion (valor, etiqueta, color, orden) VALUES ('tz_garita', '[TZ] Garita', '#123456', 911), ('tz_vacio', '[TZ] Vacío', '#654321', 912);
+
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+    PERFORM set_config('role', 'authenticated', true);
+    BEGIN
+      INSERT INTO public.ubicaciones (nombre, tipo, lat, lng) VALUES ('[TZ] Torre Z', 'torre', -2.33, -79.73) RETURNING id INTO q_u;
+      INSERT INTO public.ubicaciones (nombre, tipo, lat, lng) VALUES ('[TZ] Garita Z', 'tz_garita', -2.34, -79.74) RETURNING id INTO q_u2;
+      INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, puertos) VALUES (q_u, '[TZ] SW', 'tz_sw', 8) RETURNING id INTO q_sw;
+      INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, servidor_id, ssids) VALUES (q_u, '[TZ] AP', 'tz_ap', q_sw, '{Lukmar,Lukmar-Invitados}') RETURNING id INTO q_ap;
+      SELECT array_to_string(ssids, '|') INTO q_txt FROM public.equipos_radioenlace WHERE id = q_ap;
+      r := r || jsonb_build_object('t', 'Z1 un AP guarda sus SSID (en orden) y un equipo nuevo nace sin SSID ni puertos', 'ok',
+        q_txt = 'Lukmar|Lukmar-Invitados' AND (SELECT cardinality(ssids) = 0 AND puertos = 8 AND puerto_servidor IS NULL FROM public.equipos_radioenlace WHERE id = q_sw), 'det', q_txt);
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'Z1 un AP guarda sus SSID (en orden) y un equipo nuevo nace sin SSID ni puertos', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+    IF q_ap IS NOT NULL THEN
+      -- SSID que se rechazan: más de 8, más de 32 bytes (17 «ñ» = 34), vacío, con espacio al principio, repetido, nulo, en dos dimensiones o la columna en NULL.
+      q_txt := ''; q_n := 0;
+      FOREACH q_caso IN ARRAY ARRAY[
+        format('UPDATE public.equipos_radioenlace SET ssids = %L WHERE id = %s', '{a,b,c,d,e,f,g,h,i}', q_ap),
+        format('UPDATE public.equipos_radioenlace SET ssids = ARRAY[repeat(%L, 17)] WHERE id = %s', 'ñ', q_ap),
+        format('UPDATE public.equipos_radioenlace SET ssids = ARRAY[%L] WHERE id = %s', '', q_ap),
+        format('UPDATE public.equipos_radioenlace SET ssids = ARRAY[%L] WHERE id = %s', ' Lukmar', q_ap),
+        format('UPDATE public.equipos_radioenlace SET ssids = %L WHERE id = %s', '{Lukmar,Lukmar}', q_ap),
+        format('UPDATE public.equipos_radioenlace SET ssids = ARRAY[%L, NULL] WHERE id = %s', 'Lukmar', q_ap),
+        format('UPDATE public.equipos_radioenlace SET ssids = %L WHERE id = %s', '{{a},{b}}', q_ap),
+        format('UPDATE public.equipos_radioenlace SET ssids = NULL WHERE id = %s', q_ap)] LOOP
+        BEGIN
+          EXECUTE q_caso;
+          q_txt := q_txt || ' aceptado: ' || q_caso;
+        EXCEPTION WHEN check_violation OR not_null_violation THEN q_n := q_n + 1;
+        WHEN others THEN q_txt := q_txt || ' ' || SQLSTATE || ' ' || SQLERRM;
+        END;
+      END LOOP;
+      BEGIN
+        UPDATE public.equipos_radioenlace SET ssids = ARRAY[repeat('a', 32), 'Ñandú 5G'] WHERE id = q_ap;
+      EXCEPTION WHEN others THEN q_txt := q_txt || ' 32 bytes rechazado: ' || SQLERRM;
+      END;
+      r := r || jsonb_build_object('t', 'Z2 se rechazan 9 SSID, uno de 33 bytes o más, uno vacío, con espacio al principio, repetido, nulo, en dos dimensiones y la columna en NULL; 32 bytes sí',
+        'ok', q_n = 8 AND q_txt = '', 'det', format('rechazados %s de 8%s', q_n, q_txt));
+      -- Puertos: uno por equipo en cada servidor y dentro de los que tiene.
+      BEGIN
+        INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, servidor_id, puerto_servidor) VALUES (q_u, '[TZ] Cam 1', 'tz_cam', q_sw, 3) RETURNING id INTO q_c1;
+        INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, servidor_id) VALUES (q_u, '[TZ] Cam 2', 'tz_cam', q_sw) RETURNING id INTO q_c2;
+        UPDATE public.equipos_radioenlace SET puerto_servidor = 8 WHERE id = q_ap;
+        q_txt := ''; q_n := 0;
+        BEGIN UPDATE public.equipos_radioenlace SET puerto_servidor = 3 WHERE id = q_c2; q_txt := q_txt || ' repetido-aceptado';
+        EXCEPTION WHEN unique_violation THEN IF SQLERRM LIKE '%equipos_radioenlace_puerto_unico%' THEN q_n := q_n + 1; ELSE q_txt := q_txt || ' ' || SQLERRM; END IF; END;
+        BEGIN UPDATE public.equipos_radioenlace SET puerto_servidor = 9 WHERE id = q_c2; q_txt := q_txt || ' fuera-aceptado';
+        EXCEPTION WHEN check_violation THEN IF SQLERRM LIKE 'equipos_radioenlace_puerto_fuera: «%» tiene 8 puertos: no hay puerto 9.' THEN q_n := q_n + 1; ELSE q_txt := q_txt || ' ' || SQLERRM; END IF; END;
+        BEGIN UPDATE public.equipos_radioenlace SET puerto_servidor = 0 WHERE id = q_c2; q_txt := q_txt || ' cero-aceptado';
+        EXCEPTION WHEN check_violation THEN q_n := q_n + 1; END;
+        BEGIN UPDATE public.equipos_radioenlace SET puertos = 600 WHERE id = q_sw; q_txt := q_txt || ' 600-aceptado';
+        EXCEPTION WHEN check_violation THEN q_n := q_n + 1; END;
+        BEGIN UPDATE public.equipos_radioenlace SET puertos = 7 WHERE id = q_sw; q_txt := q_txt || ' bajar-aceptado';
+        EXCEPTION WHEN check_violation THEN IF SQLERRM LIKE 'equipos_radioenlace_puertos_en_uso: en «%» se usa el puerto 8: no puede quedar con 7 puertos.' THEN q_n := q_n + 1; ELSE q_txt := q_txt || ' ' || SQLERRM; END IF; END;
+        UPDATE public.equipos_radioenlace SET puerto_servidor = 4 WHERE id = q_c2;   -- uno libre: sí
+        UPDATE public.equipos_radioenlace SET puertos = 24 WHERE id = q_sw;          -- subirlos: sí
+        r := r || jsonb_build_object('t', 'Z3 un puerto no se repite en el mismo servidor ni pasa de los que tiene (ni 0); al servidor no se le bajan los puertos por debajo de uno en uso ni pasa de 512',
+          'ok', q_n = 5 AND q_txt = '' AND (SELECT puerto_servidor = 4 FROM public.equipos_radioenlace WHERE id = q_c2), 'det', format('rechazados %s de 5%s', q_n, q_txt));
+      EXCEPTION WHEN others THEN
+        r := r || jsonb_build_object('t', 'Z3 un puerto no se repite en el mismo servidor ni pasa de los que tiene (ni 0); al servidor no se le bajan los puertos por debajo de uno en uso ni pasa de 512', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+      END;
+      -- Sin servidor no hay puerto; con un servidor que no dice cuántos tiene, cualquiera de 1 a 512.
+      BEGIN
+        INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, puerto_servidor) VALUES (q_u, '[TZ] Cam 3', 'tz_cam', 5) RETURNING id INTO q_c3;
+        UPDATE public.equipos_radioenlace SET servidor_id = NULL WHERE id = q_c1;
+        UPDATE public.equipos_radioenlace SET servidor_id = q_ap, puerto_servidor = 400 WHERE id = q_c3;   -- el AP no dice cuántos puertos tiene
+        SELECT format('%s/%s/%s', (SELECT puerto_servidor IS NULL FROM public.equipos_radioenlace WHERE id = q_c1),
+            (SELECT puerto_servidor FROM public.equipos_radioenlace WHERE id = q_c3),
+            (SELECT count(*) FROM public.equipos_radioenlace WHERE servidor_id = q_sw AND puerto_servidor IS NOT NULL)) INTO q_txt;
+        r := r || jsonb_build_object('t', 'Z4 sin servidor el puerto se borra solo; si el servidor no dice cuántos puertos tiene, vale cualquiera hasta 512',
+          'ok', q_txt = 't/400/2', 'det', q_txt);
+      EXCEPTION WHEN others THEN
+        r := r || jsonb_build_object('t', 'Z4 sin servidor el puerto se borra solo; si el servidor no dice cuántos puertos tiene, vale cualquiera hasta 512', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+      END;
+    END IF;
+    -- Eliminar un tipo de equipo pasando sus equipos a otro: los nombres se ponen al día.
+    BEGIN
+      INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, servidor_id) VALUES (q_u, '[TZ] O1', 'tz_otro', q_sw) RETURNING id INTO q_o1;
+      INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, servidor_id) VALUES (q_u2, '[TZ] O2', 'tz_otro', q_o1) RETURNING id INTO q_o2;
+      q_n := public.eliminar_tipo_equipo('tz_otro', 'tz_ap');
+      SELECT format('%s/%s/%s/%s', q_n,
+          (SELECT count(*) FROM public.equipos_radioenlace WHERE id IN (q_o1, q_o2) AND tipo_equipo = 'tz_ap'),
+          EXISTS (SELECT 1 FROM public.tipos_equipo_red WHERE valor = 'tz_otro'),
+          (SELECT nombre FROM public.equipos_radioenlace WHERE id = q_o2) LIKE '[TZ] AP en [TZ] Garita Z %a [TZ] AP en [TZ] Torre Z%') INTO q_txt;
+      r := r || jsonb_build_object('t', 'Z5 el administrador elimina un tipo de equipo pasando sus equipos a otro: el tipo desaparece y los nombres se rearman con el nuevo',
+        'ok', q_txt = '2/2/f/t', 'det', q_txt || ' · ' || coalesce((SELECT nombre FROM public.equipos_radioenlace WHERE id = q_o2), '?'));
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'Z5 el administrador elimina un tipo de equipo pasando sus equipos a otro: el tipo desaparece y los nombres se rearman con el nuevo', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+    -- Eliminar un tipo dejando sus equipos sin tipo: conservan su nombre y lo que cuelga de ellos los cita por él.
+    BEGIN
+      INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, servidor_id) VALUES (q_u, '[TZ] I', 'tz_iny', q_sw) RETURNING id INTO q_s2;
+      INSERT INTO public.equipos_radioenlace (ubicacion_id, nombre, tipo_equipo, servidor_id) VALUES (q_u, '[TZ] H', 'tz_cam', q_s2) RETURNING id INTO q_hijo;
+      SELECT nombre INTO q_nom FROM public.equipos_radioenlace WHERE id = q_s2;
+      q_n := public.eliminar_tipo_equipo('tz_iny', NULL);
+      SELECT format('%s/%s/%s/%s', q_n,
+          (SELECT tipo_equipo IS NULL AND nombre = q_nom FROM public.equipos_radioenlace WHERE id = q_s2),
+          (SELECT nombre FROM public.equipos_radioenlace WHERE id = q_hijo) = '[TZ] Cam en [TZ] Torre Z conectada a ' || q_nom,
+          EXISTS (SELECT 1 FROM public.tipos_equipo_red WHERE valor = 'tz_iny')) INTO q_txt;
+      r := r || jsonb_build_object('t', 'Z6 eliminar un tipo dejando sus equipos sin tipo (SET NULL, nada en cascada): conservan su nombre y lo que cuelga de ellos los cita por él',
+        'ok', q_txt = '1/t/t/f', 'det', q_txt || ' · ' || coalesce((SELECT nombre FROM public.equipos_radioenlace WHERE id = q_hijo), '?'));
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'Z6 eliminar un tipo dejando sus equipos sin tipo (SET NULL, nada en cascada): conservan su nombre y lo que cuelga de ellos los cita por él', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+    -- Lo que no se deja: los protegidos, un tipo que no existe, pasar al mismo tipo o a uno que no existe.
+    q_txt := ''; q_n := 0;
+    FOREACH q_caso IN ARRAY ARRAY[
+      'SELECT public.eliminar_tipo_equipo(''camara'', NULL)', 'SELECT public.eliminar_tipo_equipo(''ptp'', ''otro'')', 'SELECT public.eliminar_tipo_equipo(''estacion'', NULL)',
+      'SELECT public.eliminar_tipo_ubicacion(''torre'', ''oficina'')', 'SELECT public.eliminar_tipo_equipo(''tz_no_existe'', NULL)', 'SELECT public.eliminar_tipo_ubicacion(''tz_no_existe'', NULL)',
+      'SELECT public.eliminar_tipo_equipo(''tz_cam'', ''tz_cam'')', 'SELECT public.eliminar_tipo_equipo(''tz_cam'', ''tz_no_existe'')',
+      'SELECT public.eliminar_tipo_ubicacion(''tz_garita'', NULL)', 'SELECT public.eliminar_tipo_ubicacion(''tz_garita'', ''tz_no_existe'')'] LOOP
+      BEGIN
+        EXECUTE q_caso;
+        q_txt := q_txt || ' aceptado: ' || q_caso;
+      EXCEPTION WHEN check_violation OR no_data_found OR foreign_key_violation THEN q_n := q_n + 1;
+      WHEN others THEN q_txt := q_txt || ' ' || SQLSTATE || ' ' || SQLERRM;
+      END;
+    END LOOP;
+    BEGIN
+      PERFORM public.eliminar_tipo_equipo('camara', NULL);
+    EXCEPTION WHEN check_violation THEN q_nom := SQLERRM;
+    END;
+    r := r || jsonb_build_object('t', 'Z7 no se eliminan PtP, Estación, Cámara ni Torre; ni un tipo que no existe, ni pasando al mismo tipo o a uno que no existe; un tipo de ubicación en uso pide a cuál pasar',
+      'ok', q_n = 10 AND q_txt = '' AND q_nom LIKE '«%» no se puede eliminar: lo usan las cifras del panel.'
+        AND EXISTS (SELECT 1 FROM public.tipos_equipo_red WHERE valor = 'camara') AND EXISTS (SELECT 1 FROM public.tipos_ubicacion WHERE valor = 'torre'),
+      'det', format('rechazados %s de 10%s · %s', q_n, q_txt, q_nom));
+    -- Tipos de ubicación: uno en uso pasa sus ubicaciones a otro; uno sin uso se borra; borrarlo directo estando en uso, no.
+    BEGIN
+      q_txt := '';
+      BEGIN
+        INSERT INTO public.tipos_ubicacion (valor, etiqueta) VALUES ('tz_otra', '[TZ] Otra');
+        INSERT INTO public.ubicaciones (nombre, tipo, lat, lng) VALUES ('[TZ] Otra', 'tz_otra', -2.35, -79.75);
+        DELETE FROM public.tipos_ubicacion WHERE valor = 'tz_otra';
+        q_txt := 'borrado-directo-aceptado';
+      EXCEPTION WHEN foreign_key_violation THEN NULL;
+      END;
+      q_n := public.eliminar_tipo_ubicacion('tz_garita', 'oficina');
+      q_m := public.eliminar_tipo_ubicacion('tz_vacio', NULL);
+      SELECT format('%s/%s/%s/%s/%s', q_n, q_m, (SELECT tipo FROM public.ubicaciones WHERE id = q_u2),
+          EXISTS (SELECT 1 FROM public.tipos_ubicacion WHERE valor IN ('tz_garita', 'tz_vacio')), coalesce(nullif(q_txt, ''), 'bien')) INTO q_txt;
+      r := r || jsonb_build_object('t', 'Z8 el administrador elimina un tipo de ubicación pasando sus ubicaciones a otro, y uno sin uso; borrar directo un tipo en uso sigue sin dejarse',
+        'ok', q_txt = '1/0/oficina/f/bien', 'det', q_txt);
+    EXCEPTION WHEN others THEN
+      r := r || jsonb_build_object('t', 'Z8 el administrador elimina un tipo de ubicación pasando sus ubicaciones a otro, y uno sin uso; borrar directo un tipo en uso sigue sin dejarse', 'ok', false, 'det', SQLSTATE || ' ' || SQLERRM);
+    END;
+    -- Quien no es administrador no elimina tipos ni cambia los SSID, los puertos o las casillas de un tipo.
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_visit, 'role', 'authenticated')::text, true);
+    q_txt := ''; q_n := 0;
+    FOREACH q_caso IN ARRAY ARRAY['SELECT public.eliminar_tipo_equipo(''tz_cam'', NULL)', 'SELECT public.eliminar_tipo_ubicacion(''oficina'', ''torre'')'] LOOP
+      BEGIN
+        EXECUTE q_caso;
+        q_txt := q_txt || ' aceptado: ' || q_caso;
+      EXCEPTION WHEN insufficient_privilege THEN q_n := q_n + 1;
+      WHEN others THEN q_txt := q_txt || ' ' || SQLSTATE || ' ' || SQLERRM;
+      END;
+    END LOOP;
+    BEGIN
+      UPDATE public.equipos_radioenlace SET ssids = '{Hackeado}', puertos = 48 WHERE id IN (q_ap, q_sw);
+      GET DIAGNOSTICS q_m = ROW_COUNT;
+      UPDATE public.tipos_equipo_red SET lleva_ssid = false, tiene_puertos = false WHERE valor IN ('tz_ap', 'tz_sw');
+      GET DIAGNOSTICS y_n = ROW_COUNT;
+    EXCEPTION WHEN insufficient_privilege THEN q_m := 0; y_n := 0;
+    END;
+    r := r || jsonb_build_object('t', 'Z9 quien no es administrador no elimina tipos (42501) ni cambia SSID, puertos o las casillas de un tipo (0 filas)',
+      'ok', q_n = 2 AND q_txt = '' AND q_m = 0 AND y_n = 0, 'det', format('rechazadas %s de 2%s; equipos %s, tipos %s', q_n, q_txt, q_m, y_n));
+    PERFORM set_config('role', 'postgres', true);
+    SELECT count(*) INTO q_n FROM public.auditoria WHERE accion = 'UPDATE_equipos_radioenlace' AND detalle IN (format('equipos_radioenlace: actualizado id=%s', q_o1), format('equipos_radioenlace: actualizado id=%s', q_s2)) AND fecha >= now() - interval '1 minute';
+    r := r || jsonb_build_object('t', 'Z10 los equipos que cambian de tipo al eliminar uno quedan en la auditoría; las funciones se llaman con la sesión (authenticated) y no sin ella (anon)',
+      'ok', q_n >= 2 AND has_function_privilege('authenticated', 'public.eliminar_tipo_equipo(text, text)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.eliminar_tipo_equipo(text, text)', 'EXECUTE')
+        AND has_function_privilege('authenticated', 'public.eliminar_tipo_ubicacion(text, text)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.eliminar_tipo_ubicacion(text, text)', 'EXECUTE'),
+      'det', format('auditoría %s', q_n));
   END IF;
 
   -- ================= G. GRANT explícito (sin él, la API responde "permission denied") =================

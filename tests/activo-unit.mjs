@@ -177,5 +177,80 @@ for(const [nombre, svg] of Object.entries(trucos)){
 ok(S.limpiarSvg('<svg viewBox="0 0 16 16"><path o onload="" nload="alert(1)" d="M0 0"/></svg>').includes(' o nload='), "al sacar un evento no se juntan las palabras de los lados");
 ok(S.limpiarSvg('<svg viewBox="0 0 16 16"><path d=\'x>\'onload=alert(1)>t</path></svg>').startsWith('<svg viewBox="0 0 16 16"><path d x>'), "un «>» dentro de una comilla no deja un atributo sin revisar");
 
+// ---------------------------------------------------------------------------
+// v22: la empresa del custodio (nucleo/empresa-custodio.js)
+// ---------------------------------------------------------------------------
+const EC = await import("../assets/js/inventario-tecnologico/nucleo/empresa-custodio.js");
+ok(EC.EMPRESAS_CUSTODIO.join("|") === "Lukmar|EQ Soluciones|Provexpo", "las tres empresas de la regla de la base, en su orden");
+ok(EC.normalizarEmpresa("  EQ Soluciones ") === "EQ Soluciones" && EC.normalizarEmpresa("") === null && EC.normalizarEmpresa("   ") === null && EC.normalizarEmpresa(null) === null && EC.normalizarEmpresa(undefined) === null, "normalizar: sin espacios a los lados; vacía = null");
+ok(EC.empresaValida("Lukmar") && EC.empresaValida(" Provexpo ") && EC.empresaValida("") && EC.empresaValida(null) && !EC.empresaValida("Otra") && !EC.empresaValida("lukmar"), "válidas: las de la regla (tal cual) o ninguna");
+ok(EC.opcionesEmpresa(null).join("|") === "Lukmar|EQ Soluciones|Provexpo" && EC.opcionesEmpresa("Provexpo").length === 3, "las opciones del formulario son las de la regla");
+ok(EC.opcionesEmpresa("Vieja S.A.").join("|") === "Lukmar|EQ Soluciones|Provexpo|Vieja S.A.", "una empresa que ya no está en la regla se ofrece igual, para no borrarla al guardar");
+ok(EC.empresaDelActivo({ custodio: { empresa_custodio: " Lukmar " } }) === "Lukmar" && EC.empresaDelActivo({ custodio: null }) === null && EC.empresaDelActivo({ custodio: { empresa_custodio: "" } }) === null, "la empresa del custodio vigente (o null)");
+ok(EC.claveEmpresaCustodio({ custodio: null }) === EC.SIN_EMPRESA && EC.claveEmpresaCustodio({ custodio: { empresa_custodio: "Provexpo" } }) === "Provexpo", "clave del filtro: la empresa o «sin empresa» (también sin custodio)");
+ok(EC.etiquetaClaveEmpresa(EC.SIN_EMPRESA) === "Sin indicar" && EC.etiquetaClaveEmpresa("Lukmar") === "Lukmar", "etiqueta del filtro");
+ok(EC.ordenarClavesEmpresa([EC.SIN_EMPRESA, "Provexpo", "Zeta", "Lukmar", "Alfa", "EQ Soluciones", "Lukmar"]).join("|") === `Lukmar|EQ Soluciones|Provexpo|Alfa|Zeta|${EC.SIN_EMPRESA}`, "orden del filtro: las de la regla, las demás por nombre y «Sin indicar» al final (sin repetir)");
+ok(EC.cargoYEmpresa("Contadora", "Lukmar") === "Contadora · Lukmar" && EC.cargoYEmpresa(null, "Lukmar") === "Lukmar" && EC.cargoYEmpresa("Contadora", null) === "Contadora" && EC.cargoYEmpresa("", " ") === "", "«Cargo · Empresa» sin separadores de más");
+ok(EC.esFuncionSinParametro({ code: "PGRST202", message: "Could not find the function" }) && EC.esFuncionSinParametro({ message: "Could not find the function public.f_cambiar_custodio(p_activo_id, p_empresa_custodio)" }) && !EC.esFuncionSinParametro({ code: "23514" }) && !EC.esFuncionSinParametro(null), "PGRST202 = la base no tiene la 016");
+ok(EC.esColumnaEmpresaFaltante({ code: "42703", message: "column historial_custodia.empresa_custodio does not exist" }) && EC.esColumnaEmpresaFaltante({ code: "PGRST204", message: "Could not find the 'empresa_custodio' column" }) && !EC.esColumnaEmpresaFaltante({ code: "PGRST204", message: "Could not find the 'otra' column" }) && !EC.esColumnaEmpresaFaltante({ code: "23514" }), "la columna no existe (42703 / PGRST204)");
+ok(/solo Lukmar, EQ Soluciones, Provexpo o sin indicar/.test(EC.textoErrorEmpresa({ code: "23514", message: 'violates check constraint "historial_custodia_empresa_custodio_check"' }) || "") && EC.textoErrorEmpresa({ code: "23514", message: "otra regla" }) === null, "el 23514 de la regla, en palabras");
+
+// ---------------------------------------------------------------------------
+// v22: exportar por tipo (nucleo/excel-activos.js)
+// ---------------------------------------------------------------------------
+const XA = await import("../assets/js/inventario-tecnologico/nucleo/excel-activos.js");
+const grupos = XA.agruparPorTipo([{ id: 1, tipo: "Mouse" }, { id: 2, tipo: "Laptop" }, { id: 3, tipo: null }, { id: 4, tipo: "Zeta" }, { id: 5, tipo: "Laptop" }, { id: 6, tipo: "Alfa" }], ["Laptop", "Mouse"]);
+ok(JSON.stringify(grupos.map(g=>[g.tipo, g.activos.map(a=>a.id)])) === '[["Laptop",[2,5]],["Mouse",[1]],["Alfa",[6]],["Zeta",[4]],[null,[3]]]', "grupos: en el orden de Configuración, después los que no están ahí (por nombre) y al final sin tipo; dentro, el orden de la lista");
+ok(XA.agruparPorTipo([]).length === 0 && XA.agruparPorTipo(null).length === 0, "sin activos, sin grupos");
+ok(XA.tituloBloque("Cable USB", 2) === "CABLE USB · 2" && XA.tituloBloque(null, 1) === "SIN TIPO · 1" && XA.tituloBloque("Biométrico", 1) === "BIOMÉTRICO · 1", "título del bloque, en mayúsculas con tildes");
+ok(XA.colorArgb("#57697c") === "FF57697C" && XA.colorArgb("abc") === "FFAABBCC" && XA.colorArgb("rojo") === "FF57697C" && XA.colorArgb(null) === "FF57697C" && XA.colorArgb("#12345", "#004DAB") === "FF004DAB", "colores ARGB; lo que no es color, el de por defecto");
+ok(XA.colorTextoSobre("FF000000") === XA.TEXTO_CLARO && XA.colorTextoSobre("FF004DAB") === XA.TEXTO_CLARO && XA.colorTextoSobre("FFD4A017") === XA.TEXTO_OSCURO && XA.colorTextoSobre("FFEC741D") === XA.TEXTO_OSCURO && XA.colorTextoSobre("FFFFFFFF") === XA.TEXTO_OSCURO, "texto blanco u oscuro, el que más contraste tenga");
+ok(XA.contraste("FFFFFFFF", "FF000000") > 20.9 && Math.abs(XA.contraste("FF777777", "FF777777") - 1) < 1e-9, "contraste como el de WCAG");
+ok(XA.letraColumna(1) === "A" && XA.letraColumna(26) === "Z" && XA.letraColumna(27) === "AA" && XA.letraColumna(52) === "AZ" && XA.letraColumna(703) === "AAA", "letras de columna");
+ok(XA.fechaSerial("2025-03-01") === 45717 && XA.fechaSerial("2024-01-15") === 45306 && XA.fechaSerial("1900-03-01") === 61 && XA.fechaSerial("2024-02-29") === 45351, "fechas como número de Excel");
+ok(XA.fechaSerial("2025-02-30") === null && XA.fechaSerial("15/01/2024") === null && XA.fechaSerial("") === null && XA.fechaSerial(null) === null, "lo que no es una fecha real, null");
+ok(XA.textoXml('a<b>&"c') === "a&lt;b&gt;&amp;&quot;c" && XA.textoXml("x\u0001\u0008\u000By") === "xy" && XA.textoXml("tab\tsalto\n") === "tab\tsalto\n", "texto para XML: escapa y quita los caracteres de control (no el tab ni el salto)");
+ok(XA.textoXml("a\uD800b") === "ab" && XA.textoXml("emoji 😀") === "emoji 😀" && XA.textoXml("x".repeat(40000)).length === XA.MAX_TEXTO_CELDA && XA.textoXml(null) === "", "sustitutos sueltos fuera, los pares quedan; corta en el máximo de Excel");
+const EST = { texto: 1, centro: 2, numero: 3, fecha: 4, moneda: 5, anios: 6 };
+ok(XA.celdaXml("B2", "Dell", "texto", EST) === '<c r="B2" s="1" t="inlineStr"><is><t xml:space="preserve">Dell</t></is></c>', "celda de texto en línea");
+ok(XA.celdaXml("C2", 16, "numero", EST) === '<c r="C2" s="3"><v>16</v></c>' && XA.celdaXml("C3", "16", "numero", EST) === '<c r="C3" s="3"><v>16</v></c>' && XA.celdaXml("A2", 1, "centro", EST) === '<c r="A2" s="2"><v>1</v></c>', "números como números (también el «No.»)");
+ok(XA.celdaXml("D2", "2024-01-15", "fecha", EST) === '<c r="D2" s="4"><v>45306</v></c>' && XA.celdaXml("E2", 850.5, "moneda", EST) === '<c r="E2" s="5"><v>850.5</v></c>' && XA.celdaXml("F2", 3, "anios", EST) === '<c r="F2" s="6"><v>3</v></c>', "fecha, moneda y años con su estilo");
+ok(XA.celdaXml("D3", "pronto", "fecha", EST).includes('t="inlineStr"') && XA.celdaXml("C4", "8 GB", "numero", EST).includes(">8 GB<"), "lo que no se lee como fecha o número va como texto (no se pierde)");
+ok(XA.celdaXml("G2", null, "texto", EST) === '<c r="G2" s="1"/>' && XA.celdaXml("G3", "  ", "fecha", EST) === '<c r="G3" s="4"/>', "vacías: solo el estilo (con los bordes)");
+const usadas = new Set();
+ok(XA.nombreTabla("Adaptador de corriente", usadas) === "tbl_Adaptador_de_corriente" && XA.nombreTabla("adaptador de corriente", usadas) === "tbl_adaptador_de_corriente_2" && XA.nombreTabla("Biométrico", usadas) === "tbl_Biometrico" && XA.nombreTabla(null, usadas) === "tbl_Sin_tipo" && XA.nombreTabla("¿?", usadas) === "tbl_Activos", "nombres de Tabla válidos y únicos (sin distinguir mayúsculas)");
+ok(XA.encabezadosUnicos(["Serie", "serie", " ", "Serie", "Doble  espacio"]).join("|") === "Serie|serie (2)|Columna|Serie (3)|Doble espacio", "encabezados únicos dentro de la Tabla");
+ok(XA.anchoColumna("No.", ["1", "2"]) === 6 && XA.anchoColumna("Modelo", ["Inspiron 15 3000"]) === 20 && XA.anchoColumna("Observación", ["x".repeat(200)]) === 48, "anchos entre 6 y 48 según lo más largo");
+ok(XA.textoParaAncho("2024-01-15", "fecha") === "00/00/0000" && XA.textoParaAncho(1299.9, "moneda").startsWith("$1299.90") && XA.textoParaAncho(null, "texto") === "", "texto que se mide para el ancho");
+const stylesMin = '<styleSheet xmlns="x"><fonts count="1"><font><sz val="11"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>';
+const r = XA.agregarEstilos(stylesMin, ["FF004DAB", "FFD4A017", "FF004DAB"]);
+ok(/<numFmts count="3"><numFmt numFmtId="164" formatCode="dd\/mm\/yyyy"\/><numFmt numFmtId="165" formatCode="&quot;\$&quot;#,##0.00"\/>/.test(r.xml) && r.xml.indexOf("<numFmts") < r.xml.indexOf("<fonts"), "formatos propios (desde el 164) antes de las fuentes, con el «$» intacto");
+ok(/<fonts count="7">/.test(r.xml) && /<fills count="4">/.test(r.xml) && /<borders count="2">/.test(r.xml) && /<cellXfs count="12">/.test(r.xml), "cuentas al día: 6 fuentes, 2 rellenos (sin repetir colores), 1 borde y 7 + 2×2 estilos");
+ok(r.estilos.texto === 2 && r.estilos.fecha === 5 && r.estilos.barra.get("FF004DAB") === 8 && r.estilos.encabezado.get("FFD4A017") === 11, "índices de los estilos nuevos");
+const xfs = [...r.xml.matchAll(/<xf\b[^>]*>/g)].map(m=>m[0]);
+ok(/numFmtId="164"/.test(xfs[r.estilos.fecha]) && /fillId="2"/.test(xfs[r.estilos.barra.get("FF004DAB")]) && /fillId="3"/.test(xfs[r.estilos.encabezado.get("FFD4A017")]), "el estilo de fecha usa su formato y cada color su relleno");
+ok(/<font><b\/><sz val="10"\/><color rgb="FF1F2937"\/>/.test(r.xml), "fuente oscura para los encabezados sobre colores claros");
+const conFmt = XA.agregarEstilos('<styleSheet><numFmts count="1"><numFmt numFmtId="170" formatCode="0.0"/></numFmts><fonts count="0"></fonts><fills count="0"></fills><borders count="0"></borders><cellXfs count="0"></cellXfs></styleSheet>', ["FF000000"]);
+ok(/<numFmts count="4">/.test(conFmt.xml) && /numFmtId="171" formatCode="dd\/mm\/yyyy"/.test(conFmt.xml), "con formatos propios ya en la plantilla, sigue después del más alto");
+const bloques = [
+  { titulo: "LAPTOP · 2", color: "FF004DAB", nombreTabla: "tbl_Laptop", columnas: [{ etiqueta: "No.", formato: "centro" }, { etiqueta: "Tag", formato: "texto" }, { etiqueta: "Adquisición", formato: "fecha" }], filas: [[1, "LKM-001", "2024-01-15"], [2, "LKM-006", null]] },
+  { titulo: "MOUSE · 1", color: "FF8A6D3B", nombreTabla: "tbl_Mouse", columnas: [{ etiqueta: "No.", formato: "centro" }, { etiqueta: "Tag", formato: "texto" }], filas: [[1, "LKM-009"]] },
+];
+const est = { ...EST, barra: new Map([["FF004DAB", 10], ["FF8A6D3B", 12]]), encabezado: new Map([["FF004DAB", 11], ["FF8A6D3B", 13]]) };
+const a = XA.armarBloques(bloques, est);
+ok(JSON.stringify(a.tablas.map(t=>[t.nombre, t.ref])) === '[["tbl_Laptop","A10:C12"],["tbl_Mouse","A15:B16"]]' && a.ultimaFila === 16, "Tablas: del encabezado a la última fila, con un renglón libre entre bloques");
+ok(JSON.stringify(a.merges) === '["A9:C9","A14:B14"]', "la barra de cada bloque, combinada a su ancho");
+ok(a.filas[0].startsWith('<row r="9"') && a.filas[0].includes('s="10" t="inlineStr"><is><t xml:space="preserve">LAPTOP · 2</t>') && a.filas[0].includes('<c r="C9" s="10"/>'), "la barra con el estilo del color en todas sus celdas");
+ok(a.filas[1].includes('<c r="C10" s="11" t="inlineStr"><is><t xml:space="preserve">Adquisición</t>') && a.filas[2].includes('<c r="C11" s="4"><v>45306</v></c>') && a.filas[3].includes('<c r="C12" s="4"/>'), "encabezado con el estilo del color; fecha como número; vacía con estilo");
+ok(a.anchos.length === 3 && a.anchos[0] === 6, "un ancho por columna (el más grande de todos los bloques)");
+ok(XA.xmlColumnas([6, 12.5]) === '<cols><col min="1" max="1" width="6.00" customWidth="1"/><col min="2" max="2" width="12.50" customWidth="1"/></cols>', "<cols> ordenado, una columna por rango");
+const tx = XA.xmlTabla({ id: 3, nombre: "tbl_Laptop", ref: "A10:C12", encabezados: ["No.", "Tag", "A&B"] });
+ok(tx.includes('id="3" name="tbl_Laptop" displayName="tbl_Laptop" ref="A10:C12"') && tx.includes('<autoFilter ref="A10:C12"/>') && tx.includes('<tableColumns count="3">') && tx.includes('name="A&amp;B"') && !/tableStyleInfo name=/.test(tx), "Tabla con su filtro, sus columnas escapadas y sin estilo propio");
+const dibujo = '<xdr:wsDr><xdr:twoCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>50800</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>1</xdr:rowOff></xdr:from><xdr:to><xdr:col>1</xdr:col></xdr:to><xdr:pic><a:ext cx="2356525" cy="482600"/></xdr:pic><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>';
+const d2 = XA.logoConTamanoFijo(dibujo);
+ok(d2 === '<xdr:wsDr><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>50800</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>1</xdr:rowOff></xdr:from><xdr:ext cx="2356525" cy="482600"/><xdr:pic><a:ext cx="2356525" cy="482600"/></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>', "el logo pasa a un ancla de una celda con su tamaño (el resto igual)");
+ok(XA.logoConTamanoFijo("<xdr:wsDr></xdr:wsDr>") === "<xdr:wsDr></xdr:wsDr>", "sin logo, no cambia nada");
+ok(XA.columnaDespuesDelLogo([6, 10, 20, 12], 200) === 4 && XA.columnaDespuesDelLogo([60], 10) === 2 && XA.columnaDespuesDelLogo([6, 6], 1000) === 3, "la primera columna que empieza después del logo");
+
 console.log(`\n=== ${pruebas - fallos}/${pruebas} pruebas OK ===`);
 process.exit(fallos ? 1 : 0);
