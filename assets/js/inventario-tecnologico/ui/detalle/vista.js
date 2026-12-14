@@ -13,6 +13,7 @@ import { abrirFormActivo } from "./form-activo.js";
 import { actualizarTablaYResumen, bloquePerfilCustodio, colorCustodioActual, gradienteCustodioActual, tarjetaBadge } from "../listado/tabla.js";
 import { montarBloqueUbicacionActivo } from "../mapa/ubicacion-activo.js";
 import { abrirCarruselFotos, abrirModal, confirmarAccion, mostrarToast } from "../render-raiz.js";
+import { cargoYEmpresa } from "../../nucleo/empresa-custodio.js";
 
 export function abrirDetalle(id){
   const datos = cargarActivos();
@@ -117,7 +118,7 @@ export function tramoHtml(a, t, i){
     <div class="inventario-tecnologico-titem-row">
       <div>
         <div class="inventario-tecnologico-titem-name">${esc(t.nombre)} <span class="inventario-tecnologico-pill ${t.tipo_custodio==='mantenimiento'?'inventario-tecnologico-pill-mantenimiento':(t.tipo_custodio==='area'?'inventario-tecnologico-pill-area':'inventario-tecnologico-pill-persona')}" style="margin-left:6px;">${tipoLbl}</span></div>
-        <div class="inventario-tecnologico-titem-meta">${t.cargo?esc(t.cargo)+' · ':''}${fmtFecha(t.desde)} → ${t.hasta?fmtFecha(t.hasta):'presente'}</div>
+        <div class="inventario-tecnologico-titem-meta">${cargoYEmpresa(t.cargo, t.empresa_custodio) ? esc(cargoYEmpresa(t.cargo, t.empresa_custodio))+' · ' : ''}${fmtFecha(t.desde)} → ${t.hasta?fmtFecha(t.hasta):'presente'}</div>
       </div>
       <div class="inventario-tecnologico-titem-actions">
         ${puede("editar_historial") ? `<button class="inventario-tecnologico-btn inventario-tecnologico-btn-sm" data-editar-tramo="${i}">Editar</button>` : ""}

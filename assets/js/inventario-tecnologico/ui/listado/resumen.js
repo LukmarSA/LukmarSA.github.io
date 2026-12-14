@@ -3,7 +3,7 @@ import { fechaEnPalabras } from "../detalle/acta.js";
 import { contarValorEnLista, labelOpcionFiltro, listaParaConteo, opcionesFiltroCache } from "./filtros.js";
 import { abrirModal, mostrarToast } from "../render-raiz.js";
 
-export const NOMBRE_COLUMNA_KPI = { tipo:"Tipo", marca:"Marca", custodioClase:"Custodio", propiedad:"Propiedad", estado:"Estado" };
+export const NOMBRE_COLUMNA_KPI = { tipo:"Tipo", marca:"Marca", custodioClase:"Custodio", propiedad:"Propiedad", estado:"Estado", empresaCustodio:"Empresa custodio" };
 
 export const CAMPOS_RESUMEN_GLOBAL = ["tipo","marca","propiedad"];
 

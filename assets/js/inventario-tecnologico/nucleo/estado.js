@@ -9,11 +9,13 @@ export const state = {
   estadoOpciones: [],     // filas de estado_opciones (valor, etiqueta, color_fg, color_bg, orden, activo)
   camposActivo: null,     // v10: definiciones de los campos (campos_activo de la 012, o los 9 fijos sin ella)
   hay012: false,          // v10: la migración 012 está aplicada (campos configurables, íconos de ubicación, renombrar tipos)
+  hayEmpresaCustodio: false, // v22: existe historial_custodia.empresa_custodio
+  hay016: null,           // v22: f_cambiar_custodio recibe p_empresa_custodio (null = todavía no se sabe)
   vista: "activos",   // activos | bajas | mapa | auditoria | config
   mapa: null,         // datos y selección de la pestaña Mapa; lo crea estadoMapa() (nucleo/datos-mapa.js) al abrirla
   configSubtab: "permisos",
   // null en tipo/propiedad/custodioClase = "sin filtrar" (equivale a todas las opciones marcadas).
-  filtros: { texto:"", tipo:null, propiedad:null, custodioClase:null, marca:null, estado:null, colTag:"", colTipo:"", colMarca:"", colCustodio:"", colCargo:"", colPropiedad:"", colSerie:"", colSo:"", colProveedor:"", colFechaDesde:"", colFechaHasta:"", colModelo:"", colNombre:"" },
+  filtros: { texto:"", tipo:null, propiedad:null, custodioClase:null, marca:null, estado:null, empresaCustodio:null, colTag:"", colTipo:"", colMarca:"", colCustodio:"", colCargo:"", colPropiedad:"", colSerie:"", colSo:"", colProveedor:"", colFechaDesde:"", colFechaHasta:"", colModelo:"", colNombre:"" },
   orden: { campo:"id", dir:"asc" },
   columnasVisibles: new Set(["inventario-tecnologico-tag","tipo","marca","estado","custodio","propiedad","acciones"]), // debe coincidir con COLUMNAS_VISIBLES_DEFAULT más abajo
   modal: null,         // función que renderiza el modal actual, o null

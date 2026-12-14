@@ -5,8 +5,9 @@ import { campoPorClave, camposDeTipo, infoEstado, infoPropiedad } from "../../nu
 import { PREFIJO_COLUMNA_CAMPO, textoValor, valorCrudo, valorParaOrdenar } from "../../nucleo/campos-personalizados.js";
 import { NOMBRE_COLUMNA_KPI } from "./resumen.js";
 import { AYUDA_SOLO, tituloSolo } from "../../nucleo/solo-esta.js";
+import { claveEmpresaCustodio, empresaDelActivo, etiquetaClaveEmpresa, ordenarClavesEmpresa } from "../../nucleo/empresa-custodio.js";
 
-export let opcionesFiltroCache = { tipo:[], propiedad:[], custodioClase:[], marca:[], estado:[] };
+export let opcionesFiltroCache = { tipo:[], propiedad:[], custodioClase:[], marca:[], estado:[], empresaCustodio:[] };
 
 export function recalcularOpcionesFiltro(datos){
   opcionesFiltroCache.tipo = [...new Set(datos.activos.map(a=>a.tipo).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'es'));
@@ -14,11 +15,13 @@ export function recalcularOpcionesFiltro(datos){
   opcionesFiltroCache.custodioClase = [...new Set(datos.activos.map(a=>claseCustodio(a)))].sort((a,b)=>a.localeCompare(b,'es'));
   opcionesFiltroCache.marca = [...new Set(datos.activos.map(a=>a.marca).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'es'));
   opcionesFiltroCache.estado = [...new Set(datos.activos.map(a=>a.estado).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'es'));
+  opcionesFiltroCache.empresaCustodio = ordenarClavesEmpresa(datos.activos.map(claveEmpresaCustodio));
 }
 
 export function contarValorEnLista(lista, filterCampo, valor){
   return lista.filter(a=>{
     if(filterCampo==="custodioClase") return claseCustodio(a)===valor;
+    if(filterCampo==="empresaCustodio") return claveEmpresaCustodio(a)===valor;
     return a[filterCampo]===valor;
   }).length;
 }
@@ -58,13 +61,16 @@ export function labelOpcionFiltro(campo, valor){
   if(campo==="estado"){
     return infoEstado(valor).label;
   }
+  if(campo==="empresaCustodio"){
+    return etiquetaClaveEmpresa(valor);
+  }
   return valor.charAt(0).toUpperCase() + valor.slice(1);
 }
 
 export function capitalizar(s){ return s ? s.charAt(0).toUpperCase()+s.slice(1) : s; }
 
 export function seleccionActiva(campo){
-  if(state.filtros[campo] === null) return new Set(opcionesFiltroCache[campo]);
+  if(state.filtros[campo] == null) return new Set(opcionesFiltroCache[campo] || []);
   return state.filtros[campo];
 }
 
@@ -76,7 +82,7 @@ export function camposBusquedaGeneral(a){
   // número de línea…). Los de siempre ya están arriba.
   const nuevos = camposDeTipo(a.tipo).filter(d=>!d.fijo).map(d=>textoValor(d, valorCrudo(a, d)));
   return [fmtTag(a), a.marca, a.modelo, a.serie, a.nombre_dispositivo,
-    a.custodio?a.custodio.nombre:"Disponible", a.tipo, a.propiedad, a.sistema_operativo, a.proveedor, infoEstado(a.estado).label, ...nuevos];
+    a.custodio?a.custodio.nombre:"Disponible", empresaDelActivo(a), a.tipo, a.propiedad, a.sistema_operativo, a.proveedor, infoEstado(a.estado).label, ...nuevos];
 }
 
 // Filtros de texto de las columnas de los campos nuevos: state.filtros["campo:<clave>"].
@@ -99,6 +105,7 @@ export function filtrarActivos(datos){
     if(f.custodioClase !== null && !f.custodioClase.has(claseCustodio(a))) return false;
     if(f.marca !== null && a.marca && !f.marca.has(a.marca)) return false;
     if(f.estado !== null && !f.estado.has(a.estado)) return false;
+    if(f.empresaCustodio != null && !f.empresaCustodio.has(claveEmpresaCustodio(a))) return false;
     if(f.colTag && !fmtTag(a).toLowerCase().includes(f.colTag.toLowerCase())) return false;
     if(f.colTipo && !(a.tipo||"").toLowerCase().includes(f.colTipo.toLowerCase())) return false;
     if(f.colMarca){
@@ -160,6 +167,7 @@ export function compararActivos(a,b,campo,dir){
     case "marca": va=((a.marca||"")+" "+(a.modelo||"")).trim(); vb=((b.marca||"")+" "+(b.modelo||"")).trim(); break;
     case "custodio": va=(a.custodio?a.custodio.nombre:"") ; vb=(b.custodio?b.custodio.nombre:""); break;
     case "cargo": va=(a.custodio&&a.custodio.cargo)?a.custodio.cargo:""; vb=(b.custodio&&b.custodio.cargo)?b.custodio.cargo:""; break;
+    case "empresacustodio": va=empresaDelActivo(a)||""; vb=empresaDelActivo(b)||""; break;
     case "fechaentrega": va=(tramoVigente(a)||{}).desde||""; vb=(tramoVigente(b)||{}).desde||""; break;
     case "propiedad": va=a.propiedad||""; vb=b.propiedad||""; break;
     case "serie": va=a.serie||""; vb=b.serie||""; break;
@@ -192,14 +200,14 @@ export function listaOrdenadaFiltrada(datos){
 }
 
 export function estadoInicialFiltros(){
-  return { texto:"", tipo:null, propiedad:null, custodioClase:null, marca:null, estado:null,
+  return { texto:"", tipo:null, propiedad:null, custodioClase:null, marca:null, estado:null, empresaCustodio:null,
     colTag:"", colTipo:"", colMarca:"", colCustodio:"", colCargo:"", colPropiedad:"",
     colSerie:"", colSo:"", colProveedor:"", colFechaDesde:"", colFechaHasta:"", colModelo:"", colNombre:"" };
 }
 
 export function hayFiltrosActivos(){
   const f = state.filtros;
-  if(["tipo","propiedad","custodioClase","marca","estado"].some(k=>f[k]!==null)) return true;
+  if(["tipo","propiedad","custodioClase","marca","estado","empresaCustodio"].some(k=>f[k]!=null)) return true;
   return ["texto","colTag","colTipo","colMarca","colCustodio","colCargo","colPropiedad",
     "colSerie","colSo","colProveedor","colFechaDesde","colFechaHasta","colModelo","colNombre"].some(k=>f[k]) || clavesFiltroCampos(f).length > 0;
 }

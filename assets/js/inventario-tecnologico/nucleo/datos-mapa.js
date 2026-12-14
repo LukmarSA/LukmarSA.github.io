@@ -37,6 +37,10 @@
 // tipo, si hace radio y si lleva cobertura, y los rangos IP de cada red; se
 // detecta pidiendo la columna modo_red (m.modoRed014.disponible). Sin ella
 // todo sale de los valores de fábrica (nucleo/modo-red.js), como en la v16.
+// Migración 015 (v22): los SSID y los puertos de los equipos, «Lleva SSID» y
+// «Tiene puertos» de los tipos, y eliminar tipos; se detecta pidiendo la
+// columna ssids (m.ssid015.disponible). Sin ella no hay SSID ni puertos, y
+// solo se eliminan los tipos que nada usa.
 import { sb } from "./config.js";
 import { cargarActivos } from "./datos.js";
 import { state } from "./estado.js";
@@ -79,6 +83,7 @@ export function crearEstadoMapa(){
     herencia011: { disponible: false },            // la red se hereda del servidor (011)
     cobertura013: { disponible: false },           // íconos de los tipos de equipo y cobertura de los AP (013)
     modoRed014: { disponible: false },             // modo de red (router/bridge), tipos configurables y rangos IP (014)
+    ssid015: { disponible: false },                // SSID y puertos de los equipos y eliminar tipos (015)
     foco: null,           // { ubicacionId, activoId } pendiente de aplicar al abrir el mapa (p. ej. "Ver en mapa")
     plano: null,          // capa "Plano" (migración 006): normalizarPlano(fila) + error (null si se leyó bien)
   };
@@ -94,7 +99,7 @@ const opcional = consulta=>Promise.resolve(consulta).then(r=>r, err=>({ data: nu
 
 export async function refrescarDatosMapa(){
   const m = estadoMapa();
-  const [t, u, e, r, h, te, rd, at, me, pi, vn, co, mr] = await Promise.all([
+  const [t, u, e, r, h, te, rd, at, me, pi, vn, co, mr, ss] = await Promise.all([
     sb.from("tipos_ubicacion").select("*").order("orden"),
     sb.from("ubicaciones").select("*").order("nombre"),
     sb.from("equipos_radioenlace").select("*").order("nombre"),
@@ -108,6 +113,7 @@ export async function refrescarDatosMapa(){
     opcional(sb.rpc("version_nombres_equipos")),
     opcional(sb.from("equipos_radioenlace").select("id, radio_cobertura_m").limit(1)),
     opcional(sb.from("equipos_radioenlace").select("id, modo_red").limit(1)),
+    opcional(sb.from("equipos_radioenlace").select("id, ssids").limit(1)),
   ]);
   const error = t.error || u.error || e.error || r.error || h.error;
   if(error){ m.error = error; throw error; }
@@ -127,6 +133,7 @@ export async function refrescarDatosMapa(){
   m.herencia011 = { disponible: !vn.error && Number(vn.data) >= 3 };
   m.cobertura013 = { disponible: !co.error && !te.error };
   m.modoRed014 = { disponible: !mr.error && !te.error };
+  m.ssid015 = { disponible: !ss.error && !te.error && m.modoRed014.disponible };
   anotarRedesEfectivas(m.equipos, m.herencia011.disponible);
   aplicarNombres(m.equipos, { ubicaciones: m.ubicaciones, tipos: m.tiposEquipo, redes: m.redes, conRed: m.nombres010.disponible, herencia: m.herencia011.disponible });
   m.equipos.sort((a, b)=>String(a.nombre).localeCompare(String(b.nombre), "es"));
@@ -177,6 +184,16 @@ export async function refrescarTiposUbicacion(){
   return estadoMapa().tiposUbicacion;
 }
 
+// v22 (3.25): cuántas ubicaciones usan cada tipo (para Configuración, sin
+// abrir el mapa). Map valor → cantidad.
+export async function contarUbicacionesPorTipo(){
+  const { data, error } = await sb.from("ubicaciones").select("tipo");
+  if(error) throw error;
+  const n = new Map();
+  for(const u of data || []) n.set(u.tipo, (n.get(u.tipo) || 0) + 1);
+  return n;
+}
+
 export function limpiarIconosUbicacion(tipos){
   return (tipos || []).map(t=>("icono_svg" in t) ? { ...t, icono_svg: limpiarSvg(t.icono_svg) || null } : t);
 }
@@ -217,6 +234,9 @@ export function hayCobertura(){ return hayRedFinca() && !!(estadoMapa().cobertur
 
 // ¿Está la migración 014 (modo de red de los equipos, tipos configurables y rangos IP)?
 export function hayModoRed(){ return hayRedFinca() && !!(estadoMapa().modoRed014 || {}).disponible; }
+
+// ¿Está la migración 015 (SSID y puertos de los equipos, eliminar tipos)?
+export function haySsidYPuertos(){ return hayModoRed() && !!(estadoMapa().ssid015 || {}).disponible; }
 
 // Lo que necesitan nombreParaGuardar / nombresAutomaticos (mapa-nombres.js)
 // para armar los nombres igual que la base.

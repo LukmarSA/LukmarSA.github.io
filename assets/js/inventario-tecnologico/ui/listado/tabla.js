@@ -18,6 +18,7 @@ import { abrirPendientesFirma, listaPendientesFirma } from "./pendientes-firma.j
 import { CAMPOS_RESUMEN_GLOBAL, abrirModalKpiColumna, calcularResumenColumna, copiarAlPortapapelesTexto, descargarArchivoTexto, resumenACSV, resumenAHTML, resumenATextoWhatsApp } from "./resumen.js";
 import { mostrarToast, renderMain } from "../render-raiz.js";
 import { textoValor, valorCrudo } from "../../nucleo/campos-personalizados.js";
+import { cargoYEmpresa, empresaDelActivo } from "../../nucleo/empresa-custodio.js";
 
 export function renderVistaActivos(main){
   const datos = cargarActivos();
@@ -30,7 +31,13 @@ export function renderVistaActivos(main){
       <div class="inventario-tecnologico-fb-spacer"></div>
       <button class="inventario-tecnologico-btn" id="inventario-tecnologico-btn-limpiar-filtros" ${hayFiltrosActivos()?"":"disabled"} title="Quitar todos los filtros aplicados">✕ Quitar filtros</button>
       <button class="inventario-tecnologico-btn" id="inventario-tecnologico-btn-columnas">☰ Columnas</button>
-      <button class="inventario-tecnologico-btn" id="inventario-tecnologico-btn-exportar">⭳ Exportar a Excel</button>
+      <div class="inventario-tecnologico-dropdown-wrap" id="inventario-tecnologico-dropdown-excel">
+        <button class="inventario-tecnologico-btn" id="inventario-tecnologico-btn-exportar" aria-haspopup="true" aria-expanded="false">⭳ Exportar a Excel ▾</button>
+        <div class="inventario-tecnologico-dropdown-menu inventario-tecnologico-menu-excel" id="inventario-tecnologico-menu-exportar-excel" hidden>
+          <button type="button" class="inventario-tecnologico-dropdown-item" data-exportar-excel="vista">Como se ve en la tabla<span class="inventario-tecnologico-dropdown-nota" data-nota-excel="vista"></span></button>
+          <button type="button" class="inventario-tecnologico-dropdown-item" data-exportar-excel="todo">Todo<span class="inventario-tecnologico-dropdown-nota" data-nota-excel="todo"></span></button>
+        </div>
+      </div>
       <div class="inventario-tecnologico-dropdown-wrap" id="inventario-tecnologico-dropdown-resumenes">
         <button class="inventario-tecnologico-btn" id="inventario-tecnologico-btn-exportar-resumenes">📊 Exportar resúmenes ▾</button>
         <div class="inventario-tecnologico-dropdown-menu" id="inventario-tecnologico-menu-exportar-resumenes" hidden>
@@ -75,9 +82,35 @@ export function renderVistaActivos(main){
   const btnPendientesFirma = document.getElementById("inventario-tecnologico-btn-pendientes-firma");
   if(btnPendientesFirma) btnPendientesFirma.addEventListener("click", abrirPendientesFirma);
   document.getElementById("inventario-tecnologico-btn-historial-custodio").addEventListener("click", abrirHistorialCustodio);
-  document.getElementById("inventario-tecnologico-btn-exportar").addEventListener("click", async ()=>{
-    try{ await exportarActivosExcel(); }
-    catch(err){ mostrarToast("No se pudo generar el Excel: " + err.message, "error"); }
+  // v22: «Exportar a Excel ▾» — lo que se ve en la tabla o todo. Las cifras
+  // se calculan al abrir el menú (los filtros cambian sin redibujar la barra).
+  const menuExcel = document.getElementById("inventario-tecnologico-menu-exportar-excel");
+  const btnExcel = document.getElementById("inventario-tecnologico-btn-exportar");
+  btnExcel.addEventListener("click", (e)=>{
+    e.stopPropagation();
+    const abrir = menuExcel.hidden;
+    const otro = document.getElementById("inventario-tecnologico-menu-exportar-resumenes");
+    if(otro) otro.hidden = true;
+    if(abrir){
+      const n = listaOrdenadaFiltrada(cargarActivos()).length;
+      const nCols = columnasVisiblesOrdenadas().filter(c=>c.key !== "acciones").length;
+      const total = cargarActivos().activos.length;
+      menuExcel.querySelector('[data-nota-excel="vista"]').textContent = `${n} ${n === 1 ? "activo" : "activos"} · ${nCols} ${nCols === 1 ? "columna" : "columnas"}, con sus filtros y su orden`;
+      menuExcel.querySelector('[data-nota-excel="todo"]').textContent = `${total} ${total === 1 ? "activo" : "activos"} · todas las columnas y el historial de custodia`;
+    }
+    menuExcel.hidden = !abrir;
+    btnExcel.setAttribute("aria-expanded", String(abrir));
+  });
+  menuExcel.querySelectorAll("[data-exportar-excel]").forEach(b=>{
+    b.addEventListener("click", async (e)=>{
+      e.stopPropagation();
+      menuExcel.hidden = true;
+      btnExcel.setAttribute("aria-expanded", "false");
+      btnExcel.disabled = true;
+      try{ await exportarActivosExcel(b.dataset.exportarExcel); }
+      catch(err){ mostrarToast("No se pudo generar el Excel: " + err.message, "error"); }
+      finally{ btnExcel.disabled = false; }
+    });
   });
   document.getElementById("inventario-tecnologico-btn-limpiar-filtros").addEventListener("click", ()=>{
     state.filtros = estadoInicialFiltros();
@@ -86,6 +119,7 @@ export function renderVistaActivos(main){
   document.getElementById("inventario-tecnologico-btn-columnas").addEventListener("click", abrirGestorColumnas);
   document.getElementById("inventario-tecnologico-btn-exportar-resumenes").addEventListener("click", (e)=>{
     e.stopPropagation();
+    menuExcel.hidden = true; btnExcel.setAttribute("aria-expanded", "false");
     document.getElementById("inventario-tecnologico-menu-exportar-resumenes").hidden = !document.getElementById("inventario-tecnologico-menu-exportar-resumenes").hidden;
   });
   document.querySelectorAll("[data-formato-global]").forEach(b=>{
@@ -275,8 +309,10 @@ export function bloquePerfilCustodio(a){
   }
   const esArea = a.custodio.tipo_custodio==="area";
   const esMantenimiento = a.custodio.tipo_custodio==="mantenimiento";
-  const linea2 = a.custodio.cargo
-    ? esc(a.custodio.cargo)
+  // v22: «Cargo · Empresa» (sin cargo, solo la empresa; sin ninguno, el texto de siempre).
+  const conEmpresa = cargoYEmpresa(a.custodio.cargo, a.custodio.empresa_custodio);
+  const linea2 = conEmpresa
+    ? esc(conEmpresa)
     : (esMantenimiento ? "En mantenimiento" : (esArea ? "Área / departamento sin especificar" : "Sin cargo registrado"));
   return `<div class="inventario-tecnologico-detail-profile-info">
     <div class="inventario-tecnologico-detail-profile-name">${esc(a.custodio.nombre)}</div>
@@ -316,6 +352,7 @@ export function celdaActivo(col, a){
     case "estado": return pillEstado(a.estado);
     case "custodio": return pillCustodio(a);
     case "cargo": return celdaTextoRecortado(a.custodio ? a.custodio.cargo : null);
+    case "empresacustodio": return celdaTextoRecortado(empresaDelActivo(a));
     case "fechaentrega": { const t = tramoVigente(a); return (t && t.desde) ? fmtFecha(t.desde) : '<span class="inventario-tecnologico-cell-muted">—</span>'; }
     case "propiedad": return pillPropiedad(a.propiedad);
     case "serie": return celdaTextoRecortado(a.serie, "inventario-tecnologico-mono");

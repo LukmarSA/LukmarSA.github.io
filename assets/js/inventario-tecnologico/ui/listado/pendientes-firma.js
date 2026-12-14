@@ -1,4 +1,4 @@
-import { cargarActivos } from "../../nucleo/datos.js";
+import { cargarActivos, hayEmpresaCustodio } from "../../nucleo/datos.js";
 import { esc, fmtFecha, fmtTag } from "../../nucleo/helpers.js";
 import { MAX_PORTAPAPELES, abrirPanelPortapapeles, cargarPortapapeles, estaEnPortapapeles, toggleEnPortapapeles } from "../detalle/acta.js";
 import { abrirDetalle } from "../detalle/vista.js";
@@ -19,6 +19,7 @@ export function listaPendientesFirma(datos){
 
 export function abrirPendientesFirma(){
   const filas = listaPendientesFirma(cargarActivos());
+  const conEmpresa = hayEmpresaCustodio(); // v22
   // Marcar todos / Generar acta (Task #31): igual que en la tabla principal,
   // solo se puede marcar un activo con custodio VIGENTE (toggleEnPortapapeles
   // lo exige) — un activo cuyo tramo pendiente de firma ya quedó atrás (hay
@@ -31,13 +32,14 @@ export function abrirPendientesFirma(){
       ${filas.length===0 ? `<div class="inventario-tecnologico-empty-state"><div class="inventario-tecnologico-big">—</div>No hay ninguna entrega pendiente de firma.</div>` : `
       <div class="inventario-tecnologico-tablewrap">
         <table>
-          <thead><tr><th>Custodio</th><th>Cargo</th><th>Tag</th><th>Tipo</th><th>Fecha entrega</th><th>Tramo</th><th></th></tr></thead>
+          <thead><tr><th>Custodio</th><th>Cargo</th>${conEmpresa ? "<th>Empresa</th>" : ""}<th>Tag</th><th>Tipo</th><th>Fecha entrega</th><th>Tramo</th><th></th></tr></thead>
           <tbody>
             ${filas.map(({activo:a, tramo:t, vigente})=>{
               const marcado = estaEnPortapapeles(a.id);
               return `<tr>
                 <td>${esc(t.nombre)}</td>
                 <td class="inventario-tecnologico-cell-muted">${esc(t.cargo)||'—'}</td>
+                ${conEmpresa ? `<td class="inventario-tecnologico-cell-muted">${esc(t.empresa_custodio)||'—'}</td>` : ""}
                 <td class="inventario-tecnologico-mono">${fmtTag(a)}</td>
                 <td>${esc(a.tipo)||'—'}</td>
                 <td>${fmtFecha(t.desde)}</td>

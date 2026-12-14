@@ -1,6 +1,6 @@
 import { state } from "../../nucleo/estado.js";
 import { esc } from "../../nucleo/helpers.js";
-import { cargarCamposActivo } from "../../nucleo/datos.js";
+import { cargarCamposActivo, hayEmpresaCustodio } from "../../nucleo/datos.js";
 import { CLAVE_CAMPO_POR_COLUMNA, LABEL_CAMPO, PREFIJO_COLUMNA_CAMPO, etiquetaConUnidad, ordenarCampos } from "../../nucleo/campos-personalizados.js";
 import { contenidoBotonFiltro, flechaOrden, opcionesFiltroCache, panelFiltroHtml, seleccionActiva } from "./filtros.js";
 import { abrirModal, cerrarModal, renderMain } from "../render-raiz.js";
@@ -14,6 +14,7 @@ export const DEFINICION_COLUMNAS = [
   { key:"estado",     label:"Estado",          core:false, weight:1.2, sortCampo:"estado",   filterCampo:"estado",       campoTexto:null,           placeholder:null },
   { key:"custodio",   label:"Custodio",        core:false, weight:2.4, sortCampo:"custodio", filterCampo:"custodioClase",campoTexto:"colCustodio",  placeholder:"Buscar nombre…" },
   { key:"cargo",      label:"Cargo",           core:false, weight:1.5, sortCampo:"cargo",    filterCampo:null,           campoTexto:"colCargo",     placeholder:"Buscar cargo…" },
+  { key:"empresacustodio", label:"Empresa custodio", core:false, weight:1.4, sortCampo:"empresacustodio", filterCampo:"empresaCustodio", campoTexto:null, placeholder:null },
   { key:"fechaentrega",label:"Fecha entrega",  core:false, weight:1.3, sortCampo:"fechaentrega",filterCampo:null,        campoTexto:null,           placeholder:null },
   { key:"propiedad",  label:"Propiedad",       core:false, weight:1.1, sortCampo:"propiedad",filterCampo:"propiedad",    campoTexto:"colPropiedad", placeholder:"Buscar propiedad…" },
   { key:"serie",      label:"Serie",           core:false, weight:1.4, sortCampo:"serie",    filterCampo:null,           campoTexto:"colSerie",     placeholder:"Buscar serie…" },
@@ -41,7 +42,8 @@ export const COLUMNAS_VISIBLES_DEFAULT = ["inventario-tecnologico-tag","tipo","m
 export function definicionColumnas(){
   const defs = cargarCamposActivo();
   const porClave = new Map(defs.map(d=>[d.clave, d]));
-  const fijas = DEFINICION_COLUMNAS.map(c=>{
+  // v22: la columna de la empresa del custodio, solo si existe en la base.
+  const fijas = DEFINICION_COLUMNAS.filter(c=>c.key !== "empresacustodio" || hayEmpresaCustodio()).map(c=>{
     const d = porClave.get(CLAVE_CAMPO_POR_COLUMNA[c.key]);
     if(!d || d.etiqueta === LABEL_CAMPO[d.clave]) return c;
     return { ...c, label: etiquetaConUnidad(d) };

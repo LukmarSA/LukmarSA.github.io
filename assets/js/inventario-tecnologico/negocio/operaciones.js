@@ -1,5 +1,7 @@
 import { sb } from "../nucleo/config.js";
-import { cargarActivos, cargarBajas, hayCamposConfigurables, refrescarDatos } from "../nucleo/datos.js";
+import { cargarActivos, cargarBajas, hayCamposConfigurables, hayEmpresaCustodio, refrescarDatos } from "../nucleo/datos.js";
+import { state } from "../nucleo/estado.js";
+import { esFuncionSinParametro, normalizarEmpresa, textoErrorEmpresa } from "../nucleo/empresa-custodio.js";
 import { personalizadosIniciales } from "../nucleo/campos-personalizados.js";
 import { buscarActivo, hoyISO } from "../nucleo/helpers.js";
 
@@ -66,14 +68,37 @@ export async function editarActivoBase(id, campos, { personalizados = null } = {
   await refrescarDatos();
 }
 
+// v22: nuevoCustodio.empresa_custodio = la empresa del custodio (o vacía). Con
+// la 016, f_cambiar_custodio la recibe en el mismo paso; sin ella (PGRST202,
+// se recuerda en state.hay016), se cambia el custodio como siempre y después
+// se pone la empresa en el tramo vigente (la RLS lo deja a quien puede cambiar
+// custodios). Devuelve { aviso } si el custodio cambió pero la empresa no se
+// pudo guardar en ese segundo paso.
 export async function cambiarCustodio(id, nuevoCustodio, tipoDevolucionSaliente, fechaHasta, observacionDevolucionSaliente, tipoEntrega, nuevoEstado, observacionEntrega){
-  const { error } = await sb.rpc("f_cambiar_custodio", {
+  const parametros = {
     p_activo_id: id, p_tipo_custodio: nuevoCustodio.tipo_custodio, p_nombre: nuevoCustodio.nombre,
     p_cargo: nuevoCustodio.cargo || null, p_fecha: fechaHasta || hoyISO(),
     p_tipo_devolucion: tipoDevolucionSaliente || null, p_observacion_entrega: observacionEntrega || null,
     p_tipo_entrega: tipoEntrega || null, p_observacion_devolucion: observacionDevolucionSaliente || null,
-  });
-  if(error) throw error;
+  };
+  const empresa = hayEmpresaCustodio() ? normalizarEmpresa(nuevoCustodio.empresa_custodio) : null;
+  let empresaPendiente = false, aviso = null;
+  if(empresa !== null && state.hay016 !== false){
+    const { error } = await sb.rpc("f_cambiar_custodio", { ...parametros, p_empresa_custodio: empresa });
+    if(!error) state.hay016 = true;
+    else if(esFuncionSinParametro(error)){ state.hay016 = false; empresaPendiente = true; }
+    else { const t = textoErrorEmpresa(error); if(t) throw new Error(t); throw error; }
+  } else {
+    empresaPendiente = empresa !== null;
+  }
+  if(empresa === null || empresaPendiente){
+    const { error } = await sb.rpc("f_cambiar_custodio", parametros);
+    if(error) throw error;
+  }
+  if(empresaPendiente){
+    const { error: errorEmpresa } = await sb.from("historial_custodia").update({ empresa_custodio: empresa }).eq("activo_id", id).is("hasta", null);
+    if(errorEmpresa) aviso = `El custodio cambió, pero la empresa no se guardó: ${textoErrorEmpresa(errorEmpresa) || errorEmpresa.message}. Puedes ponerla con «Editar tramo».`;
+  }
   // Estado ya no se infiere — viene explícito del dropdown de
   // abrirCambiarCustodio (siempre obligatorio ahí).
   if(nuevoEstado){
@@ -81,6 +106,7 @@ export async function cambiarCustodio(id, nuevoCustodio, tipoDevolucionSaliente,
     if(errorEstado) throw errorEstado;
   }
   await refrescarDatos();
+  return { aviso };
 }
 
 export function redimensionarImagen(archivo, maxDim, calidad){
@@ -141,8 +167,10 @@ export async function editarTramoHistorial(id, index, campos){
   ["tipo_custodio","nombre","cargo","desde","hasta","tipo_devolucion","tipo_entrega","observacion_entrega","observacion_devolucion"].forEach(k=>{
     if(k in campos) patch[k] = campos[k] || null;
   });
+  // v22: la empresa del custodio, solo si la columna existe.
+  if("empresa_custodio" in campos && hayEmpresaCustodio()) patch.empresa_custodio = normalizarEmpresa(campos.empresa_custodio);
   const { error } = await sb.from("historial_custodia").update(patch).eq("id", tramo._id);
-  if(error) throw error;
+  if(error){ const t = textoErrorEmpresa(error); if(t) throw new Error(t); throw error; }
   await refrescarDatos();
 }
 

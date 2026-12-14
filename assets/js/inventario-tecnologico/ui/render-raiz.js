@@ -131,6 +131,13 @@ export function renderAppShell(){
   document.addEventListener("click", ()=>{
     const menu = document.getElementById("inventario-tecnologico-menu-exportar-resumenes");
     if(menu) menu.hidden = true;
+    // v22: también el de «Exportar a Excel».
+    const menuExcel = document.getElementById("inventario-tecnologico-menu-exportar-excel");
+    if(menuExcel && !menuExcel.hidden){
+      menuExcel.hidden = true;
+      const b = document.getElementById("inventario-tecnologico-btn-exportar");
+      if(b) b.setAttribute("aria-expanded", "false");
+    }
   });
   renderMain();
 }

@@ -2,6 +2,7 @@ import { ROL_ADMIN, sb } from "./config.js";
 import { state } from "./estado.js";
 import { definicionesDeCampos } from "./campos-personalizados.js";
 import { limpiarSvg } from "./svg-seguro.js";
+import { normalizarEmpresa } from "./empresa-custodio.js";
 
 // Una tabla que todavía no existe (migración sin aplicar): PostgREST responde
 // PGRST205 (o 42P01 en versiones viejas). La app sigue sin esa parte.
@@ -50,12 +51,21 @@ export async function refrescarDatos(){
   state.tiposActivo = (tiposActivoRaw || []).map(t=>({ ...t, icono_svg: limpiarSvg(t.icono_svg) || null }));
   state.propiedadOpciones = propiedadOpcionesRaw || [];
   state.estadoOpciones = estadoOpcionesRaw || [];
+  // v22: la empresa del custodio (historial_custodia.empresa_custodio). Con
+  // tramos, select("*") ya dice si la columna existe; sin ninguno, se pregunta.
+  let hayEmpresa = (historialRaw||[]).length ? Object.prototype.hasOwnProperty.call(historialRaw[0], "empresa_custodio") : null;
+  if(hayEmpresa === null){
+    const { error: eEmp } = await sb.from("historial_custodia").select("empresa_custodio").limit(1);
+    hayEmpresa = !eEmp;
+  }
+  state.hayEmpresaCustodio = hayEmpresa;
   const historialPorActivo = {};
   (historialRaw||[]).forEach(t=>{
     (historialPorActivo[t.activo_id] ||= []).push({
       _id: t.id, tipo_custodio: t.tipo_custodio, nombre: t.nombre, cargo: t.cargo,
       desde: t.desde, hasta: t.hasta, tipo_devolucion: t.tipo_devolucion, tipo_entrega: t.tipo_entrega,
       observacion_entrega: t.observacion_entrega, observacion_devolucion: t.observacion_devolucion, orden: t.orden,
+      empresa_custodio: normalizarEmpresa(t.empresa_custodio),
     });
   });
   const activos = (activosRaw||[]).map(a=>{
@@ -73,7 +83,7 @@ export async function refrescarDatos(){
       personalizados: objeto(a.personalizados), // valores de los campos nuevos (012); {} sin la 012
       fotos: a.fotos || [],
       celular: (a.celular_gmail || a.celular_password) ? { gmail: a.celular_gmail, password: a.celular_password } : null,
-      custodio: vigente ? { tipo_custodio: vigente.tipo_custodio, nombre: vigente.nombre, cargo: vigente.cargo } : null,
+      custodio: vigente ? { tipo_custodio: vigente.tipo_custodio, nombre: vigente.nombre, cargo: vigente.cargo, empresa_custodio: vigente.empresa_custodio } : null,
       historial_custodia,
       trazabilidad: a.trazabilidad,
     };
@@ -123,6 +133,10 @@ export function cargarEstadoOpciones(){ return state.estadoOpciones || []; }
 export function cargarCamposActivo(){ return state.camposActivo || definicionesDeCampos([], { hay012: false }); }
 
 export function hayCamposConfigurables(){ return !!state.hay012; }
+
+// v22: la columna historial_custodia.empresa_custodio existe (en la base real
+// la creó la persona; en una base nueva, la 016).
+export function hayEmpresaCustodio(){ return !!state.hayEmpresaCustodio; }
 
 export async function guardarPermisos(matriz){
   const filas = [];

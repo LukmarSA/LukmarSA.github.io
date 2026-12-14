@@ -7,7 +7,9 @@
 // equipos, respaldos y tipos: solo administrador; historial_ubicacion: acción
 // "asignar_ubicacion" de la matriz). La UI solo esconde los botones.
 import { sb } from "../nucleo/config.js";
-import { cargarAtajos, cargarPiscinas, cargarRedes, cargarTiposEquipo, cargarTiposUbicacion, cargarUbicaciones, cargarEquiposRadioenlace, datosNombres, estadoMapa, hayCobertura, hayMedio, hayModoRed, indicesMapa, redMapa, refrescarDatosMapa, refrescarPlanoMapa, refrescarTiposUbicacion } from "../nucleo/datos-mapa.js";
+import { cargarAtajos, cargarPiscinas, cargarRedes, cargarTiposEquipo, cargarTiposUbicacion, cargarUbicaciones, cargarEquiposRadioenlace, datosNombres, estadoMapa, hayCobertura, hayMedio, hayModoRed, haySsidYPuertos, indicesMapa, redMapa, refrescarDatosMapa, refrescarPlanoMapa, refrescarTiposUbicacion } from "../nucleo/datos-mapa.js";
+import { parsearSsids, puertosUsados, validarPuertoServidor, validarPuertos } from "../nucleo/ssid-puertos.js";
+import { motivoProtegido } from "../nucleo/eliminar-tipos.js";
 import { validarCobertura } from "../nucleo/cobertura.js";
 import { defineRed, esModoEquipo, esModoTipo, etiquetaModo, modoEfectivo, planLote, validarRangos } from "../nucleo/modo-red.js";
 import { hayCamposConfigurables } from "../nucleo/datos.js";
@@ -232,6 +234,22 @@ function filaEquipo(c){
     if(v.ok) Object.assign(fila, v.valores);
     else Object.defineProperty(fila, "erroresCobertura", { value: v.errores, enumerable: false }); // no viaja a la base
   }
+  // 015 (v22): los SSID (uno por renglón o una lista), cuántos puertos tiene
+  // y el puerto de su servidor al que se conecta, si el formulario los trae.
+  const errores015 = {};
+  if("ssids" in c){
+    const v = parsearSsids(c.ssids);
+    if(v.ok) fila.ssids = v.ssids; else errores015.ssids = v.errores[0];
+  }
+  if("puertos" in c){
+    const v = validarPuertos(c.puertos);
+    if(v.ok) fila.puertos = v.valor; else errores015.puertos = v.error;
+  }
+  if("puerto_servidor" in c){
+    const v = validarPuertoServidor(c.puerto_servidor);
+    if(v.ok) fila.puerto_servidor = fila.servidor_id === null ? null : v.valor; else errores015.puerto_servidor = v.error;
+  }
+  if(Object.keys(errores015).length) Object.defineProperty(fila, "errores015", { value: errores015, enumerable: false }); // no viaja a la base
   return fila;
 }
 
@@ -240,6 +258,22 @@ function validarFilaEquipo(fila, idActual){
   const errores = { ...v.errores, ...(fila.erroresCobertura || {}) };
   if(("radio_cobertura_m" in fila || fila.erroresCobertura) && !hayCobertura()) errores.radio_cobertura_m = "Para guardar la cobertura hace falta la migración 013.";
   if("modo_red" in fila && !hayModoRed()) errores.modo_red = "Para guardar el modo de red hace falta la migración 014.";
+  // 015: los SSID y los puertos (la base también los revisa).
+  Object.assign(errores, fila.errores015 || {});
+  for(const k of ["ssids", "puertos", "puerto_servidor"]){
+    if((k in fila || (fila.errores015 && fila.errores015[k])) && !haySsidYPuertos()) errores[k] = "Para guardar los SSID y los puertos hace falta la migración 015.";
+  }
+  if(haySsidYPuertos() && Number.isInteger(fila.puerto_servidor) && !errores.puerto_servidor){
+    const servidor = cargarEquiposRadioenlace().find(e=>e.id === fila.servidor_id);
+    const ocupa = puertosUsados(fila.servidor_id, cargarEquiposRadioenlace(), { excluirId: idActual }).get(fila.puerto_servidor);
+    if(servidor && Number.isInteger(servidor.puertos) && fila.puerto_servidor > servidor.puertos) errores.puerto_servidor = `«${servidor.nombre}» tiene ${servidor.puertos} puertos: no hay puerto ${fila.puerto_servidor}.`;
+    else if(ocupa) errores.puerto_servidor = `El puerto ${fila.puerto_servidor} de «${servidor ? servidor.nombre : "su servidor"}» ya lo usa «${ocupa.nombre}».`;
+  }
+  if(haySsidYPuertos() && idActual && Number.isInteger(fila.puertos) && !errores.puertos){
+    const usados = puertosUsados(idActual, cargarEquiposRadioenlace());
+    const mayor = usados.size ? Math.max(...usados.keys()) : 0;
+    if(mayor > fila.puertos) errores.puertos = `Se usa el puerto ${mayor} («${usados.get(mayor).nombre}»): no puede quedar con ${fila.puertos} puertos.`;
+  }
   // 014: solo los routers definen red (la base también lo revisa).
   if(hayModoRed() && fila.red_id !== null && fila.red_id !== undefined && !errores.red_id){
     const actual = idActual ? cargarEquiposRadioenlace().find(e=>e.id === idActual) : null;
@@ -442,7 +476,7 @@ export async function crearTipoEquipo({ etiqueta, genero }){
   return v.valor;
 }
 
-export async function editarTipoEquipo(valor, { etiqueta, genero, activo, icono_svg, modo_red, hace_radio, lleva_cobertura }){
+export async function editarTipoEquipo(valor, { etiqueta, genero, activo, icono_svg, modo_red, hace_radio, lleva_cobertura, lleva_ssid, tiene_puertos }){
   const actual = cargarTiposEquipo().find(t=>t.valor === valor);
   if(!actual) throw new Error("Ese tipo de equipo ya no existe. Recarga el mapa.");
   const parche = {};
@@ -477,9 +511,58 @@ export async function editarTipoEquipo(valor, { etiqueta, genero, activo, icono_
   }
   if(hace_radio !== undefined && !!hace_radio !== actual.hace_radio) parche.hace_radio = !!hace_radio;
   if(lleva_cobertura !== undefined && !!lleva_cobertura !== actual.lleva_cobertura) parche.lleva_cobertura = !!lleva_cobertura;
+  // 015 (v22): si pide los SSID y si tiene puertos.
+  if((lleva_ssid !== undefined || tiene_puertos !== undefined) && !haySsidYPuertos()) throw new ErrorValidacion({ lleva_ssid: "Para guardar «Lleva SSID» y «Tiene puertos» hace falta la migración 015." });
+  if(lleva_ssid !== undefined && !!lleva_ssid !== !!actual.lleva_ssid) parche.lleva_ssid = !!lleva_ssid;
+  if(tiene_puertos !== undefined && !!tiene_puertos !== !!actual.tiene_puertos) parche.tiene_puertos = !!tiene_puertos;
   if(!Object.keys(parche).length) return;
   exigirFilas(await sb.from("tipos_equipo_red").update(parche).eq("valor", valor).select("valor"), "guardó el tipo de equipo");
   await refrescarDatosMapa();
+}
+
+// v22 (3.25, migración 015): eliminar un tipo. Nada se borra en cascada: lo
+// que usa el tipo pasa al tipo pasarA o (solo los equipos, con pasarA vacío)
+// queda sin tipo. La base lo hace todo junto (eliminar_tipo_equipo y
+// eliminar_tipo_ubicacion). Sin la 015 solo se elimina un tipo que nada usa.
+// Devuelve cuántos equipos o ubicaciones tenía.
+const sinFuncion = error=>error && (error.code === "PGRST202" || error.code === "42883");
+
+export async function eliminarTipoEquipo(valor, { pasarA = null } = {}){
+  const actual = cargarTiposEquipo().find(t=>t.valor === valor);
+  if(!actual) throw new Error("Ese tipo de equipo ya no existe. Recarga el mapa.");
+  const motivo = motivoProtegido("equipo", valor);
+  if(motivo) throw new ErrorValidacion({ tipo: `«${actual.etiqueta}» no se puede eliminar: ${motivo}.` });
+  if(pasarA !== null && (pasarA === valor || !cargarTiposEquipo().some(t=>t.valor === pasarA))) throw new ErrorValidacion({ pasar_a: "Elige a qué tipo pasar sus equipos." });
+  const usados = cargarEquiposRadioenlace().filter(e=>e.tipo_equipo === valor).length;
+  let n;
+  if(haySsidYPuertos()) n = exigir(await sb.rpc("eliminar_tipo_equipo", { p_valor: valor, p_pasar_a: pasarA }));
+  else {
+    if(usados) throw new ErrorValidacion({ tipo: `${usados === 1 ? "1 equipo es" : `${usados} equipos son`} de tipo «${actual.etiqueta}»: para pasarlos a otro tipo o dejarlos sin tipo al eliminarlo hace falta la migración 015. Mientras tanto, cámbiales el tipo con «Asignar a varios equipos…».` });
+    exigirFilas(await sb.from("tipos_equipo_red").delete().eq("valor", valor).select("valor"), "eliminó el tipo de equipo");
+    n = 0;
+  }
+  await refrescarDatosMapa();
+  return Number(n) || 0;
+}
+
+export async function eliminarTipoUbicacion(valor, { pasarA = null } = {}){
+  const actual = cargarTiposUbicacion().find(t=>t.valor === valor);
+  if(!actual) throw new Error("Ese tipo de ubicación ya no existe. Recarga la página.");
+  const motivo = motivoProtegido("ubicacion", valor);
+  if(motivo) throw new ErrorValidacion({ tipo: `«${actual.etiqueta}» no se puede eliminar: ${motivo}.` });
+  if(pasarA !== null && (pasarA === valor || !cargarTiposUbicacion().some(t=>t.valor === pasarA))) throw new ErrorValidacion({ pasar_a: "Elige a qué tipo pasar sus ubicaciones." });
+  const res = await sb.rpc("eliminar_tipo_ubicacion", { p_valor: valor, p_pasar_a: pasarA });
+  let n;
+  if(res.error && sinFuncion(res.error)){
+    // Sin la 015: solo si ninguna ubicación lo usa (la base no deja borrarlo en uso).
+    const { count, error } = await sb.from("ubicaciones").select("id", { count: "exact", head: true }).eq("tipo", valor);
+    if(error) throw errorAmigable(error);
+    if(count) throw new ErrorValidacion({ tipo: `${count === 1 ? "1 ubicación es" : `${count} ubicaciones son`} de tipo «${actual.etiqueta}»: para pasarlas a otro tipo al eliminarlo hace falta la migración 015. Mientras tanto, cámbiales el tipo desde su editor.` });
+    exigirFilas(await sb.from("tipos_ubicacion").delete().eq("valor", valor).select("valor"), "eliminó el tipo de ubicación");
+    n = 0;
+  } else n = exigir(res);
+  await recargarTiposUbicacion();
+  return Number(n) || 0;
 }
 
 export async function crearAtajo({ nombre, equipos }){

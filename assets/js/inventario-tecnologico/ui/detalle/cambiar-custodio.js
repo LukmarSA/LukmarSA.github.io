@@ -1,10 +1,17 @@
 import { cambiarCustodio, editarTramoHistorial } from "../../negocio/operaciones.js";
-import { cargarActivos } from "../../nucleo/datos.js";
+import { cargarActivos, hayEmpresaCustodio } from "../../nucleo/datos.js";
+import { normalizarEmpresa, opcionesEmpresa } from "../../nucleo/empresa-custodio.js";
 import { TIPOS_DEVOLUCION, TIPOS_ENTREGA, buscarActivo, esc, fmtTag, hoyISO } from "../../nucleo/helpers.js";
 import { crearEstadoOpcion, htmlOpcionesEstado, slugify } from "../../nucleo/opciones-configurables.js";
 import { esAdmin } from "../../nucleo/permisos.js";
 import { abrirDetalle } from "./vista.js";
 import { abrirModal, cerrarModal, mostrarToast, renderMain } from "../render-raiz.js";
+
+// v22: la lista de la empresa del custodio (vacía = sin indicar).
+export function htmlSelectEmpresa(idSelect, actual){
+  const n = normalizarEmpresa(actual);
+  return `<select id="${idSelect}"><option value="">— Sin indicar —</option>${opcionesEmpresa(n).map(e=>`<option value="${esc(e)}" ${e===n?"selected":""}>${esc(e)}</option>`).join("")}</select>`;
+}
 
 export function abrirCambiarCustodio(id){
   const datos = cargarActivos();
@@ -73,7 +80,10 @@ export function abrirCambiarCustodio(id){
               </select>
             </div>
             <div class="inventario-tecnologico-field"><label>Nombre</label><input type="text" id="inventario-tecnologico-cc-nombre" placeholder="Nombre de la persona o del área — ej. Bodega General si queda disponible"></div>
-            <div class="inventario-tecnologico-field inventario-tecnologico-span-2"><label>Cargo (opcional)</label><input type="text" id="inventario-tecnologico-cc-cargo"></div>
+            ${hayEmpresaCustodio()
+              ? `<div class="inventario-tecnologico-field"><label for="inventario-tecnologico-cc-cargo">Cargo (opcional)</label><input type="text" id="inventario-tecnologico-cc-cargo"></div>
+            <div class="inventario-tecnologico-field"><label for="inventario-tecnologico-cc-empresa">Empresa (opcional)</label>${htmlSelectEmpresa("inventario-tecnologico-cc-empresa", null)}</div>`
+              : `<div class="inventario-tecnologico-field inventario-tecnologico-span-2"><label>Cargo (opcional)</label><input type="text" id="inventario-tecnologico-cc-cargo"></div>`}
           </div>
         </fieldset>
       </div>
@@ -122,12 +132,15 @@ export function abrirCambiarCustodio(id){
       }
       const fecha = document.getElementById("inventario-tecnologico-cc-fecha").value || hoyISO();
       const observacionEntrega = document.getElementById("inventario-tecnologico-cc-observacionentrega").value.trim();
+      const selEmpresa = document.getElementById("inventario-tecnologico-cc-empresa");
       try{
-        await cambiarCustodio(id, {
+        const r = await cambiarCustodio(id, {
           tipo_custodio: document.getElementById("inventario-tecnologico-cc-tipo").value,
           nombre, cargo: document.getElementById("inventario-tecnologico-cc-cargo").value.trim(),
+          empresa_custodio: selEmpresa ? selEmpresa.value : null,
         }, tipoDev, fecha, observacionDev, tipoEntrega, nuevoEstado, observacionEntrega);
         cerrarModal(); renderMain(); abrirDetalle(id);
+        if(r && r.aviso) mostrarToast(r.aviso, "error");
       } catch(err){ mostrarToast("No se pudo cambiar el custodio: " + err.message, "error"); }
     });
   });
@@ -154,6 +167,7 @@ export function abrirEditarTramo(id, index){
           </div>
           <div class="inventario-tecnologico-field"><label>Nombre</label><input type="text" id="inventario-tecnologico-et-nombre" value="${esc(t.nombre)}"></div>
           <div class="inventario-tecnologico-field"><label>Cargo</label><input type="text" id="inventario-tecnologico-et-cargo" value="${esc(t.cargo)}"></div>
+          ${hayEmpresaCustodio() ? `<div class="inventario-tecnologico-field"><label for="inventario-tecnologico-et-empresa">Empresa</label>${htmlSelectEmpresa("inventario-tecnologico-et-empresa", t.empresa_custodio)}</div>` : ""}
           <div class="inventario-tecnologico-field"><label>Desde</label><input type="date" id="inventario-tecnologico-et-desde" value="${t.desde||''}"></div>
           <div class="inventario-tecnologico-field"><label>Tipo de entrega</label>
             <select id="inventario-tecnologico-et-tipoentrega">
@@ -179,7 +193,11 @@ export function abrirEditarTramo(id, index){
     </div>`;
   abrirModal(html, ()=>{
     document.getElementById("inventario-tecnologico-btn-guardar-tramo").addEventListener("click", async ()=>{
+      const selEmpresa = document.getElementById("inventario-tecnologico-et-empresa");
+      const extra = selEmpresa ? { empresa_custodio: selEmpresa.value } : {};
+      try{
       await editarTramoHistorial(id, index, {
+        ...extra,
         tipo_custodio: document.getElementById("inventario-tecnologico-et-tipo").value,
         nombre: document.getElementById("inventario-tecnologico-et-nombre").value.trim(),
         cargo: document.getElementById("inventario-tecnologico-et-cargo").value.trim(),
@@ -190,6 +208,7 @@ export function abrirEditarTramo(id, index){
         observacion_entrega: document.getElementById("inventario-tecnologico-et-observacion-entrega").value.trim(),
         observacion_devolucion: vigente ? null : document.getElementById("inventario-tecnologico-et-observacion-devolucion").value.trim(),
       });
+      } catch(err){ mostrarToast("No se pudo guardar el tramo: " + err.message, "error"); return; }
       cerrarModal(); renderMain(); abrirDetalle(id);
     });
   });

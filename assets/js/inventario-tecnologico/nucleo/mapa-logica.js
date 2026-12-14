@@ -199,6 +199,11 @@ const ERRORES_POR_RESTRICCION = [
   ["atajos_simulacion_con_equipos", "El atajo necesita al menos un equipo."],
   // 008: medio del enlace
   ["equipos_radioenlace_medio_valido", "El medio tiene que ser cable, fibra óptica o inalámbrico."],
+  // 015: SSID y puertos
+  ["equipos_radioenlace_ssids_validos", "Revisa los SSID: hasta 8 por equipo, de 1 a 32 bytes cada uno y sin repetir."],
+  ["equipos_radioenlace_puerto_unico", "Ese puerto del servidor ya lo usa otro equipo: recarga el mapa y elige otro."],
+  ["equipos_radioenlace_puertos_validos", "Los puertos son un número de 1 a 512."],
+  ["equipos_radioenlace_puerto_servidor_valido", "El puerto es un número de 1 a 512."],
   // 013: cobertura de los AP e íconos de los tipos de equipo
   ["equipos_radioenlace_radio_cobertura_valido", "El radio de cobertura va en metros, de más de 0 a 20 000."],
   ["equipos_radioenlace_azimut_cobertura_valido", "La dirección de la cobertura va en grados, de 0 a menos de 360."],
@@ -220,6 +225,7 @@ const ERRORES_POR_RESTRICCION = [
 export const TEXTO_FALTA_007 = "Falta la migración 007 en Supabase (tipos de equipo, redes y atajos): hay que correr db/migraciones/007_red_tipos_atajos.sql.";
 export const TEXTO_FALTA_013 = "Falta la migración 013 en Supabase (íconos de los tipos de equipo y cobertura de los AP): hay que correr db/migraciones/013_iconos_equipo_y_cobertura.sql.";
 export const TEXTO_FALTA_014 = "Falta la migración 014 en Supabase (modo de red de los equipos y rangos IP de las redes): hay que correr db/migraciones/014_modo_red_y_rangos_ip.sql.";
+export const TEXTO_FALTA_015 = "Falta la migración 015 en Supabase (SSID y puertos de los equipos, eliminar tipos): hay que correr db/migraciones/015_ssid_puertos_y_eliminar_tipos.sql.";
 
 export function traducirErrorMapa(error){
   if(!error) return "Error desconocido.";
@@ -234,6 +240,13 @@ export function traducirErrorMapa(error){
     const uno = n === "1";
     return `${uno ? "1 equipo" : `${n} equipos`} de tipo «${tipo}» ${uno ? "tiene" : "tienen"} red propia: ${uno ? "ponlo en modo router o quítale" : "ponlos en modo router o quítales"} la red antes de pasar el tipo a «${etiquetaModo(modo) || modo}».`;
   }
+  // 015 (v22): los puertos (los triggers traen el equipo) y borrar un tipo en uso sin la 015.
+  const puerto = msg.match(/equipos_radioenlace_(?:puerto_fuera|puertos_en_uso): (.*)$/);
+  if(puerto) return puerto[1].charAt(0).toUpperCase() + puerto[1].slice(1);
+  if(code === "23503" && /update or delete on table "tipos_equipo_red"/i.test(msg)) return "Ese tipo lo usan equipos: para eliminarlo dejándolos sin tipo o pasándolos a otro hace falta la migración 015.";
+  if(code === "23503" && /update or delete on table "tipos_ubicacion"/i.test(msg)) return "Ese tipo lo usan ubicaciones: pásalas a otro tipo antes de eliminarlo.";
+  if((code === "PGRST204" || code === "42703") && /ssids|puerto_servidor|'puertos'|\.puertos\b|lleva_ssid|tiene_puertos/.test(msg)) return TEXTO_FALTA_015;
+  if((code === "PGRST202" || code === "42883") && /eliminar_tipo_(equipo|ubicacion)/.test(msg)) return TEXTO_FALTA_015;
   for(const [restriccion, texto] of ERRORES_POR_RESTRICCION) if(msg.includes(restriccion)) return texto;
   // 014: un rango IP mal escrito (cidr) o, sin la migración, sus columnas.
   if(code === "22P02" && /cidr/i.test(msg)) return "Algún rango IP no es válido: escribe la dirección de la red con su máscara (por ejemplo 10.10.0.0/24).";

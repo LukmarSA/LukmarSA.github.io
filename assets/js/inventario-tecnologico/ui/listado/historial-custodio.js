@@ -8,7 +8,7 @@
 // junta TODOS los tramos de custodia de TODOS los activos (vigentes y
 // dados de baja) donde ese nombre aparece, y los muestra ya ordenados por
 // fecha — la persona como punto de partida, no el activo.
-import { cargarActivos, cargarBajas } from "../../nucleo/datos.js";
+import { cargarActivos, cargarBajas, hayEmpresaCustodio } from "../../nucleo/datos.js";
 import { esc, fmtFecha, fmtTag } from "../../nucleo/helpers.js";
 import { abrirDetalle } from "../detalle/vista.js";
 import { abrirModal } from "../render-raiz.js";
@@ -50,6 +50,7 @@ const ETIQUETA_TIPO_CUSTODIO = { persona:"Persona", area:"Área / depto.", mante
 
 export function abrirHistorialCustodio(){
   const segmentos = segmentosGlobales();
+  const conEmpresa = hayEmpresaCustodio(); // v22
   const html = `<div class="inventario-tecnologico-modal inventario-tecnologico-modal-wide">
     <div class="inventario-tecnologico-modal-header"><h3>Historial por custodio</h3><button class="inventario-tecnologico-modal-close">✕</button></div>
     <div class="inventario-tecnologico-modal-body">
@@ -79,7 +80,7 @@ export function abrirHistorialCustodio(){
         <div class="inventario-tecnologico-section-title" style="margin-top:16px;">${esc(nombre)} <span class="inventario-tecnologico-cell-muted" style="font-weight:400;">(${lista.length} ${lista.length===1?'tramo':'tramos'})</span></div>
         <div class="inventario-tecnologico-tablewrap" style="margin-top:8px;">
           <table>
-            <thead><tr><th>Activo</th><th>Tipo</th><th>Marca / Modelo</th><th>Rol</th><th>Cargo</th><th>Desde</th><th>Hasta</th><th></th></tr></thead>
+            <thead><tr><th>Activo</th><th>Tipo</th><th>Marca / Modelo</th><th>Rol</th><th>Cargo</th>${conEmpresa ? "<th>Empresa</th>" : ""}<th>Desde</th><th>Hasta</th><th></th></tr></thead>
             <tbody>
               ${lista.map(({activo:a, tramo:t, deBaja})=>`<tr>
                 <td><span class="inventario-tecnologico-tag${deBaja?' inventario-tecnologico-tag-baja':''}">${fmtTag(a)}</span></td>
@@ -87,6 +88,7 @@ export function abrirHistorialCustodio(){
                 <td>${esc(a.marca)||''} ${esc(a.modelo)||''}</td>
                 <td class="inventario-tecnologico-cell-muted">${ETIQUETA_TIPO_CUSTODIO[t.tipo_custodio]||'—'}</td>
                 <td class="inventario-tecnologico-cell-muted">${esc(t.cargo)||'—'}</td>
+                ${conEmpresa ? `<td class="inventario-tecnologico-cell-muted">${esc(t.empresa_custodio)||'—'}</td>` : ""}
                 <td class="inventario-tecnologico-cell-muted">${fmtFecha(t.desde)}</td>
                 <td class="inventario-tecnologico-cell-muted">${t.hasta?fmtFecha(t.hasta):'<span style="color:var(--good);">Presente</span>'}</td>
                 <td class="inventario-tecnologico-cell-actions">${deBaja?`<span class="inventario-tecnologico-cell-muted">De baja</span>`:`<button class="inventario-tecnologico-btn inventario-tecnologico-btn-sm" data-hc-ver="${a.id}">Ver</button>`}</td>
