@@ -965,10 +965,15 @@ main.inventario-tecnologico-main-mapa{max-width:none;padding:14px 18px 18px;}
      reparto fijo sin importar cuántas columnas haya en total. */
   .inventario-tecnologico-tablewrap-activos .inventario-tecnologico-col-tipo{width:46% !important;}
   .inventario-tecnologico-tablewrap-activos .inventario-tecnologico-col-custodio{width:54% !important;}
-  /* Tipo pasa a ser la primera columna visible: su panel de filtro debe abrir
-     hacia la derecha (anclado a la izquierda), no hacia la izquierda como en
-     escritorio, o se sale de la pantalla. */
-  .inventario-tecnologico-col-tipo .inventario-tecnologico-filter-panel{left:0;right:auto;}
+  /* La primera de las dos (Tipo, salvo que se haya movido Custodio antes):
+     su panel de filtro debe abrir hacia la derecha, no hacia la izquierda como
+     en escritorio, o se sale de la pantalla. v23: la clase la pone
+     filaEncabezados() a la que va primero, y el panel se ancla al borde
+     izquierdo del encabezado (no al del botón, que en Custodio queda más a la
+     derecha), justo debajo de la fila del botón. */
+  .inventario-tecnologico-th-primera-movil .inventario-tecnologico-th-row1{position:relative;}
+  .inventario-tecnologico-th-primera-movil .inventario-tecnologico-th-filter{position:static;}
+  .inventario-tecnologico-th-primera-movil .inventario-tecnologico-filter-panel{left:0;right:auto;}
   .inventario-tecnologico-th-inner{padding:7px 6px 7px 10px;}
   td{padding:9px 10px;}
   .inventario-tecnologico-tipo-icon svg{width:15px;height:15px;}
@@ -1734,3 +1739,40 @@ body.inventario-tecnologico-con-mapa-completo{overflow:hidden;}
 .inventario-tecnologico-catalogo-aviso-cruce{color:#8A5A00;}
 /* Lote: lo que pasa con los que quedan como bridge. */
 .inventario-tecnologico-lote-aviso{font-size:12.5px;color:#8A5A00;margin-top:4px;}
+
+/* ---------- v23: mover y cambiar el ancho de las columnas de la tabla de activos ---------- */
+#inventario-tecnologico-fila-encabezados > th{user-select:none;-webkit-user-select:none;}
+#inventario-tecnologico-fila-encabezados > th input{user-select:text;-webkit-user-select:text;}
+/* La manija: solo una pista (se arrastra también desde el nombre). */
+.inventario-tecnologico-th-grip{position:absolute;left:2px;top:10px;width:8px;height:12px;display:flex;align-items:center;justify-content:center;color:var(--ink-faint);fill:currentColor;opacity:0;cursor:grab;touch-action:none;transition:opacity .12s;}
+.inventario-tecnologico-th-grip svg{display:block;}
+#inventario-tecnologico-fila-encabezados > th:hover .inventario-tecnologico-th-grip{opacity:.8;}
+@media (hover:none){ .inventario-tecnologico-th-grip{opacity:.45;} }
+/* El borde que cambia el ancho: 8 px sobre la línea entre dos encabezados. */
+.inventario-tecnologico-th-borde{position:absolute;top:0;bottom:0;right:-4px;width:8px;z-index:3;cursor:col-resize;touch-action:none;}
+.inventario-tecnologico-th-borde::after{content:"";position:absolute;top:5px;bottom:5px;left:3px;width:2px;border-radius:1px;background:transparent;transition:background .12s;}
+.inventario-tecnologico-th-borde:hover::after, .inventario-tecnologico-th-borde-activo::after{background:var(--accent);}
+th.inventario-tecnologico-th-arrastrada{opacity:.45;}
+.inventario-tecnologico-columna-fantasma{position:fixed;z-index:200;pointer-events:none;padding:5px 10px;border-radius:6px;background:var(--surface);border:1px solid var(--accent);box-shadow:var(--shadow-lg);font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--accent-ink);white-space:nowrap;}
+.inventario-tecnologico-columna-destino{position:absolute;top:0;bottom:0;width:3px;margin-left:-1.5px;background:var(--accent);border-radius:2px;z-index:16;pointer-events:none;box-shadow:0 0 0 1px rgba(255,255,255,.8);}
+.inventario-tecnologico-columna-destino-igual{background:var(--ink-faint);opacity:.45;}
+body.inventario-tecnologico-moviendo-columna, body.inventario-tecnologico-moviendo-columna *{cursor:grabbing !important;}
+body.inventario-tecnologico-ajustando-columna, body.inventario-tecnologico-ajustando-columna *{cursor:col-resize !important;}
+body.inventario-tecnologico-moviendo-columna, body.inventario-tecnologico-ajustando-columna{user-select:none;-webkit-user-select:none;}
+body.inventario-tecnologico-moviendo-columna .inventario-tecnologico-filter-panel,
+body.inventario-tecnologico-ajustando-columna .inventario-tecnologico-filter-panel{display:none !important;}
+/* El gestor de columnas: las visibles con ↑ ↓, las ocultas abajo. */
+.inventario-tecnologico-cols-grupo{display:flex;flex-direction:column;gap:1px;}
+.inventario-tecnologico-cols-grupo + .inventario-tecnologico-cols-grupo{margin-top:10px;}
+.inventario-tecnologico-cols-seccion{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--ink-muted);margin:0 0 4px;}
+.inventario-tecnologico-cols-fila{display:flex;align-items:center;gap:6px;}
+.inventario-tecnologico-cols-fila > .inventario-tecnologico-filter-opt{flex:1;min-width:0;}
+.inventario-tecnologico-cols-mover{display:inline-flex;gap:3px;flex-shrink:0;}
+.inventario-tecnologico-cols-mover .inventario-tecnologico-btn-sm{padding:3px 6px;line-height:0;}
+.inventario-tecnologico-cols-mover .inventario-tecnologico-btn-sm svg{display:block;}
+.inventario-tecnologico-cols-mover .inventario-tecnologico-btn-sm:disabled{opacity:.35;cursor:default;}
+/* En celular (la tabla de dos columnas) no se mueven ni cambian de ancho. Va
+   después de las reglas de arriba para ganarles. */
+@media (max-width:720px){
+  .inventario-tecnologico-th-grip, .inventario-tecnologico-th-borde{display:none;}
+}

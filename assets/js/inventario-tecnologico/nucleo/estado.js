@@ -18,6 +18,8 @@ export const state = {
   filtros: { texto:"", tipo:null, propiedad:null, custodioClase:null, marca:null, estado:null, empresaCustodio:null, colTag:"", colTipo:"", colMarca:"", colCustodio:"", colCargo:"", colPropiedad:"", colSerie:"", colSo:"", colProveedor:"", colFechaDesde:"", colFechaHasta:"", colModelo:"", colNombre:"" },
   orden: { campo:"id", dir:"asc" },
   columnasVisibles: new Set(["inventario-tecnologico-tag","tipo","marca","estado","custodio","propiedad","acciones"]), // debe coincidir con COLUMNAS_VISIBLES_DEFAULT más abajo
+  ordenColumnas: null,  // v23: las visibles en el orden que se les dio (null = el de fábrica); ver ui/listado/columnas.js
+  anchosColumnas: {},   // v23: los pesos cambiados al arrastrar un borde, por clave de columna
   modal: null,         // función que renderiza el modal actual, o null
 };
 

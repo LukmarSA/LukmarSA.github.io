@@ -6,7 +6,8 @@ import { valorCrudo, valorParaExcel } from "../../nucleo/campos-personalizados.j
 import { empresaDelActivo, normalizarEmpresa } from "../../nucleo/empresa-custodio.js";
 import * as X from "../../nucleo/excel-activos.js";
 import { fechaEnPalabras } from "../detalle/acta.js";
-import { columnasVisiblesOrdenadas, definicionColumnas } from "./columnas.js";
+import { columnasVisiblesOrdenadas, definicionColumnas, hayOrdenPropio } from "./columnas.js";
+import { ordenarParaTodo } from "../../nucleo/columnas-tabla.js";
 import { labelOpcionFiltro, listaOrdenadaFiltrada, tramoVigente } from "./filtros.js";
 import { NOMBRE_COLUMNA_KPI } from "./resumen.js";
 import { mostrarToast } from "../render-raiz.js";
@@ -18,7 +19,8 @@ import { mostrarToast } from "../render-raiz.js";
 //     su orden, con las columnas visibles y sus mismos nombres.
 //   * "todo": todos los activos, sin filtros, con todas las columnas (también
 //     el Gmail y la contraseña de los celulares), más la hoja del historial de
-//     custodia.
+//     custodia. v23: si la tabla tiene un orden propio, primero van sus
+//     columnas visibles en ese orden y después las demás en ORDEN_TODO.
 // En cada bloque van solo las columnas que aplican a ese tipo (las que la
 // tabla muestra como «n/a» no van).
 
@@ -91,7 +93,9 @@ export function columnasParaExportar(modo){
     if(EXTRA_TODO[k]){ const e = EXTRA_TODO[k]; out.push({ key: k, etiqueta: e.etiqueta, formato: "texto", valor: e.valor, aplica: ()=>true, soloSiHay: !!e.soloSiHay }); continue; }
     if(porKey.has(k) && VALOR[k]) out.push(deDefinicion(porKey.get(k)));
   }
-  return out;
+  if(!hayOrdenPropio()) return out;
+  const porClave = new Map(out.map(c=>[c.key, c]));
+  return ordenarParaTodo(out.map(c=>c.key), columnasVisiblesOrdenadas().map(c=>c.key)).map(k=>porClave.get(k));
 }
 
 // Un bloque por tipo: título, color, nombre de Tabla, columnas (con «No.») y filas.
@@ -138,7 +142,7 @@ export function describirFiltros(){
 
 export function subtituloExportacion(modo, n){
   const activos = `${n} ${n === 1 ? "activo" : "activos"}`;
-  return modo === "vista" ? `Como se ve en la tabla · ${activos} · ${describirFiltros()}` : `Todos los activos · ${activos} · todas las columnas`;
+  return modo === "vista" ? `Como se ve en la tabla · ${activos} · ${describirFiltros()}` : `Todos los activos · ${activos} · todas las columnas${hayOrdenPropio() ? ", primero las de la tabla en su orden" : ""}`;
 }
 
 export function nombreArchivoExcel(modo, hoy = hoyISO()){

@@ -8,7 +8,8 @@ import { abrirCambiarCustodio } from "../detalle/cambiar-custodio.js";
 import { abrirConfirmarBaja } from "../detalle/confirmar-baja.js";
 import { abrirFormActivo } from "../detalle/form-activo.js";
 import { abrirDetalle } from "../detalle/vista.js";
-import { abrirGestorColumnas, columnasVisiblesOrdenadas, filaEncabezados } from "./columnas.js";
+import { abrirGestorColumnas, columnasVisiblesOrdenadas, filaEncabezados, hayOrdenPropio } from "./columnas.js";
+import "./arrastre-columnas.js"; // v23: mover y cambiar el ancho de las columnas arrastrando
 import { exportarActivosExcel } from "./exportar-excel.js";
 import { actualizarBotonFiltroActivo, actualizarConteosFiltros, actualizarFlechasOrden, estadoInicialFiltros, hayFiltrosActivos, listaOrdenadaFiltrada, marcarCheckboxesPanel, opcionesFiltroCache, recalcularOpcionesFiltro, seleccionActiva, tramoVigente } from "./filtros.js";
 import { esMayusEnter, soloEsta } from "../../nucleo/solo-esta.js";
@@ -96,7 +97,8 @@ export function renderVistaActivos(main){
       const nCols = columnasVisiblesOrdenadas().filter(c=>c.key !== "acciones").length;
       const total = cargarActivos().activos.length;
       menuExcel.querySelector('[data-nota-excel="vista"]').textContent = `${n} ${n === 1 ? "activo" : "activos"} · ${nCols} ${nCols === 1 ? "columna" : "columnas"}, con sus filtros y su orden`;
-      menuExcel.querySelector('[data-nota-excel="todo"]').textContent = `${total} ${total === 1 ? "activo" : "activos"} · todas las columnas y el historial de custodia`;
+      // v23: con un orden propio, «Todo» lleva primero las columnas de la tabla.
+      menuExcel.querySelector('[data-nota-excel="todo"]').textContent = `${total} ${total === 1 ? "activo" : "activos"} · todas las columnas${hayOrdenPropio() ? " (primero las de la tabla, en su orden)" : ""} y el historial de custodia`;
     }
     menuExcel.hidden = !abrir;
     btnExcel.setAttribute("aria-expanded", String(abrir));
