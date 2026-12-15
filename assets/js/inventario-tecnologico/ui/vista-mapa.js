@@ -19,7 +19,9 @@
 // dentro de <main>. Como Leaflet engancha listeners a window, renderMain()
 // llama a destruirVistaMapa() al salir de la pestaña.
 import { cargarActivos } from "../nucleo/datos.js";
-import { cargarPiscinas, cargarPlanoMapa, estadoMapa, hayCobertura, hayMedio, hayModoRed, hayPiscinas, hayRedFinca, indicesMapa, redMapa, refrescarDatosMapa, refrescarPlanoMapa, simulacionMapa } from "../nucleo/datos-mapa.js";
+import { cargarPiscinas, cargarPlanoMapa, estadoMapa, hayCobertura, hayMedio, hayModoRed, hayPiscinas, hayRedFinca, indicesMapa, redMapa, refrescarDatosMapa, refrescarEstadoVivo, refrescarPlanoMapa, simulacionMapa, estadoVivoMapa, suscribirEstadoVivo } from "../nucleo/datos-mapa.js";
+import { estadoVivoEquipo } from "./mapa/vivo.js";
+import { hace } from "../nucleo/estado-vivo.js";
 import { cargarTiposActivo } from "../nucleo/datos.js";
 import { normalizarCobertura, puntosSector, textoCobertura } from "../nucleo/cobertura.js";
 import { llevaMarcaRouter } from "../nucleo/modo-red.js";
@@ -101,10 +103,32 @@ export async function renderVistaMapa(main){
   refrescar();
   if(vista && !vista.encuadrado){ encuadrarTodo(); vista.encuadrado = true; }
   aplicarFocoPendiente();
+  iniciarVivo(gen, main);
+}
+
+// Estado en vivo (016): carga, Realtime y un repintado cada 30 s (las horas
+// relativas y el «sin datos desde…» avanzan aunque no llegue nada). Si Realtime
+// no conecta, la recarga de cada 2 min hace de respaldo.
+let vivoTimer = null, vivoRecarga = null, vivoBaja = null, vivoPendiente = null;
+async function iniciarVivo(gen, main){
+  let ok = false;
+  try{ ok = await refrescarEstadoVivo(); }catch(e){ ok = false; }
+  if(gen !== generacion || !main.isConnected || !ok) return;
+  const repintar = ()=>{ if(gen !== generacion || !main.isConnected) return; clearTimeout(vivoPendiente); vivoPendiente = setTimeout(()=>{ if(gen === generacion && main.isConnected && !hayModalAbierto()) refrescar(); }, 250); };
+  vivoBaja = suscribirEstadoVivo(repintar);
+  vivoTimer = setInterval(repintar, 30000);
+  vivoRecarga = setInterval(async ()=>{ try{ await refrescarEstadoVivo(); repintar(); }catch(e){ /* se reintenta en la próxima vuelta */ } }, 120000);
+  refrescar();
+}
+function pararVivo(){
+  clearInterval(vivoTimer); clearInterval(vivoRecarga); clearTimeout(vivoPendiente);
+  vivoTimer = vivoRecarga = vivoPendiente = null;
+  if(vivoBaja){ vivoBaja(); vivoBaja = null; }
 }
 
 export function destruirVistaMapa(){
   generacion++;
+  pararVivo();
   ubicacionEnPanel = null;
   if(alClicFueraBuscador){ document.removeEventListener("click", alClicFueraBuscador); alClicFueraBuscador = null; }
   if(alClicFueraFiltros){ document.removeEventListener("click", alClicFueraFiltros); alClicFueraFiltros = null; }
@@ -188,6 +212,7 @@ function htmlEsqueleto(){
             <button type="button" class="${P}btn ${P}btn-sm" id="${P}mapa-aviso-cancelar">Cancelar (Esc)</button>
           </div>
           <div class="${P}mapa-aviso ${P}mapa-aviso-sim" id="${P}mapa-aviso-sim" role="status" hidden></div>
+          <div class="${P}vivo-chip" id="${P}vivo-chip" role="status" aria-live="polite" hidden></div>
           <details class="${P}mapa-leyenda" id="${P}mapa-leyenda">
             <summary>Leyenda</summary>
             <ul>
@@ -312,7 +337,10 @@ function calcular(){
   const m = estadoMapa();
   const idx = indicesMapa();
   const red = redMapa();
-  const sim = simulacionMapa(red);
+  // La simulación manual manda mientras está activa; si no, el estado en vivo (016) alimenta los mismos colores y la cascada.
+  const simManual = simulacionMapa(red);
+  const vivo = estadoVivoMapa(red);
+  const sim = simManual || (vivo && vivo.sim) || null;
   const f = m.filtros;
   const s = m.seleccion;
   const seleccionId = s.equipoId && red.equipoPorId.has(s.equipoId) ? s.equipoId : null;
@@ -331,7 +359,7 @@ function calcular(){
   };
   // v19 (3.21): si «Tipos de equipo» deja a la vista un solo tipo, cuál.
   const tipoUnico = hayRedFinca() ? tipoEquipoUnico(opcionesTiposEquipo(m.tiposEquipo, m.equipos, 0), f.tiposEquipoOcultos) : null;
-  return { m, idx, red, sim, seleccionId, camino, ubicacionesCamino, ubicacionesClientes, visibleEquipo, visibleUbicacion, tipoUnico, expandidos: new Set(m.expandidos), estadoUbicaciones: estadoPorUbicacion(red, sim) };
+  return { m, idx, red, sim, simManual, vivo, seleccionId, camino, ubicacionesCamino, ubicacionesClientes, visibleEquipo, visibleUbicacion, tipoUnico, expandidos: new Set(m.expandidos), estadoUbicaciones: estadoPorUbicacion(red, sim) };
 }
 
 function contextoPanel(c){
@@ -341,7 +369,10 @@ function contextoPanel(c){
     indices: c.idx,
     red: c.red,
     sim: c.sim,
-    simActiva: !!c.sim,
+    simManual: c.simManual,
+    simActiva: !!c.simManual,
+    vivo: c.vivo,
+    eventosVivo: c.m.vivo ? c.m.vivo.eventos : [],
     expandidos: c.expandidos,
     umbralAgrupar: UMBRAL_AGRUPAR_CLIENTES,
     tipos: m.tiposUbicacion,
@@ -689,7 +720,7 @@ function pintarFiltros(c){
   if(cuentaFiltros){
     // La simulación cuenta como uno más, como antes.
     const total = activos + (c.sim ? 1 : 0);
-    cuentaFiltros.textContent = total ? `${total} activo${total === 1 ? "" : "s"}${c.sim ? " · simulación" : ""}` : "";
+    cuentaFiltros.textContent = total ? `${total} activo${total === 1 ? "" : "s"}${c.simManual ? " · simulación" : (c.sim ? " · en vivo" : "")}` : "";
     if(vista && vista.pantalla) vista.pantalla.filtrosCambio();
   }
   const quitar = document.getElementById(`${P}mapa-quitar-filtros`);
@@ -698,10 +729,10 @@ function pintarFiltros(c){
   const botonSim = document.getElementById(`${P}mapa-simulacion`);
   const estados = document.querySelector(`[data-desplegable="estados"]`);
   const restablecer = document.getElementById(`${P}mapa-sim-restablecer`);
-  botonSim.setAttribute("aria-pressed", String(!!c.sim));
+  botonSim.setAttribute("aria-pressed", String(!!c.simManual));
   if(estados) estados.hidden = !c.sim;
   if(!c.sim && desplegableAbierto() === "estados") cerrarDesplegables();
-  restablecer.hidden = !(c.sim && c.sim.caidos.size);
+  restablecer.hidden = !(c.simManual && c.simManual.caidos.size);
   if(c.sim) pintarDesplegable("estados", ESTADOS_SIMULACION.map(e=>({
     data: "estado", valor: e.id, visible: !f.estadosOcultos.includes(e.id), color: e.color, etiqueta: e.etiqueta, n: c.sim.cuentas[e.id] || 0,
     titulo: `${f.estadosOcultos.includes(e.id) ? "Mostrar" : "Ocultar"} equipos: ${e.etiqueta.toLowerCase()}`,
@@ -711,7 +742,9 @@ function pintarFiltros(c){
   if(abierto && document.querySelector(`[data-desplegable="${abierto}"]`)?.hidden) cerrarDesplegables();
 }
 
-function pintarAvisoSimulacion(c){
+function pintarAvisoSimulacion(cc){
+  const c = { ...cc, sim: cc.simManual };
+  pintarChipVivo(cc);
   const aviso = document.getElementById(`${P}mapa-aviso-sim`);
   if(!aviso) return;
   aviso.hidden = !c.sim;
@@ -764,7 +797,34 @@ function opcionesIcono(c, u){
     sinConexion: !!(est && est.total && est.sinConexion === est.total),
     parcial: !!(est && est.sinConexion && est.sinConexion < est.total),
     caida: !!(est && est.caidos),
+    vivo: c.vivo && !c.simManual ? vivoUbicacion(c, u) : null,
   };
+}
+
+// Estado en vivo de una ubicación: lo peor de sus equipos vinculados.
+function vivoUbicacion(c, u){
+  const equipos = c.idx.equiposPorUbicacion.get(u.id) || [];
+  if(!equipos.length || !c.vivo.vivo) return null;
+  const estados = equipos.map(e=>estadoVivoEquipo({ vivo: c.vivo }, e.id));
+  if(estados.includes("down")) return "down";
+  if(estados.includes("arrastre")) return "arrastre";
+  if(estados.includes("up")) return "up";
+  return null;
+}
+
+// Chip «En vivo» sobre el mapa (se ve también en pantalla completa).
+function pintarChipVivo(c){
+  const chipV = document.getElementById(`${P}vivo-chip`);
+  if(!chipV) return;
+  const v = c.vivo;
+  chipV.hidden = !v || !!c.simManual;
+  if(chipV.hidden) return;
+  const caidos = v.vivo ? v.caidosRaiz.length : 0;
+  const al = v.alimentacion;
+  chipV.className = `${P}vivo-chip${!v.vivo ? ` ${P}vivo-chip-off` : (caidos || al.sinSenal.length ? ` ${P}vivo-chip-alerta` : "")}`;
+  chipV.innerHTML = v.vivo
+    ? `<span class="${P}vivo-latido" aria-hidden="true"></span><strong>En vivo</strong><span>${caidos ? `${caidos} caído${caidos === 1 ? "" : "s"}` : "Todo responde"}</span>${al.total ? `<span>Alimentadores ${al.conSenal}/${al.total}</span>` : ""}<span class="${P}vivo-chip-hora">${esc(hace(v.ultimoDato))}</span>`
+    : `<strong>Sin datos en vivo</strong><span>${esc(v.motivo)}</span>`;
 }
 
 function pintarMarcadores(c){
