@@ -68,6 +68,12 @@ test("a single station down while its AP is up is a root cause", ()=>{
   assert.equal(v.sim.estado.get(4).estado, "servicio");
 });
 
+test("heartbeat every minute: live up to 3 min, stale after", ()=>{
+  const conLatido = m=>base.map(x=>x.clave === LATIDO_CLAVE ? { ...x, actualizado_en: min(m) } : x);
+  assert.equal(calcularEstadoVivo(red, conLatido(2), AHORA).vivo, true);
+  assert.equal(calcularEstadoVivo(red, conLatido(4), AHORA).vivo, false);
+});
+
 test("stale or missing heartbeat: nothing is painted green", ()=>{
   const viejo = base.map(m=>m.clave === LATIDO_CLAVE ? { ...m, actualizado_en: min(25) } : m);
   const v = calcularEstadoVivo(red, viejo, AHORA);
@@ -95,7 +101,7 @@ test("relative time in Spanish", ()=>{
 });
 
 test("shows the newest change as the update time, but freshness still depends on the heartbeat", ()=>{
-  const recien = con({}).map(m=>m.clave === "e4" ? { ...m, actualizado_en: min(0) } : (m.clave === LATIDO_CLAVE ? { ...m, actualizado_en: min(4) } : m));
+  const recien = con({}).map(m=>m.clave === "e4" ? { ...m, actualizado_en: min(0) } : (m.clave === LATIDO_CLAVE ? { ...m, actualizado_en: min(1) } : m));
   const v = calcularEstadoVivo(red, recien, AHORA);
   assert.equal(v.vivo, true);
   assert.equal(v.ultimoDato.toISOString(), min(0));

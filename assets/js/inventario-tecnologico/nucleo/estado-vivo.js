@@ -8,12 +8,12 @@
 //     cuelga de ella, solo la antena cuenta como «caída»; lo de abajo queda
 //     «sin conexión» (lo calcula simularFallas, con sus respaldos);
 //   * se resume lo que no está en el mapa (alimentadores, Feedmon, Raspberry);
-//   * se decide si los datos están al día: la sonda manda un latido cada pocos
+//   * se decide si los datos están al día: la sonda manda un latido cada minuto
 //     minutos (monitor LATIDO_CLAVE). Sin latido reciente, nada se pinta verde.
 import { simularFallas } from "./mapa-jerarquia.js";
 
 export const LATIDO_CLAVE = "infraestructura_sonda_de_red";
-export const MINUTOS_SIN_DATOS = 10;
+export const MINUTOS_SIN_DATOS = 3; // la sonda late cada minuto: tolera dos latidos perdidos
 export const ROLES_ALIMENTACION = ["alimentador", "feedmon", "raspberry"];
 // Monitores viejos de Uptime Kuma del Sector Piscinas con la IP en la clave: la IP cambia por DHCP y apuntaban
 // a otro equipo. La sonda los reemplaza con claves por MAC; mientras TI los pausa, no cuentan.
