@@ -47,6 +47,7 @@ import { state } from "./estado.js";
 import { indexarMapa } from "./mapa-logica.js";
 import { analizarRed, anotarRedesEfectivas, simularFallas } from "./mapa-jerarquia.js";
 import { aplicarNombres, caidosEfectivos } from "./mapa-nombres.js";
+import { calcularEstadoVivo } from "./estado-vivo.js";
 import { normalizarPlano } from "./plano-mapa.js";
 import { limpiarSvg } from "./svg-seguro.js";
 
@@ -71,6 +72,7 @@ export function crearEstadoMapa(){
       estadosOcultos: [], // servicio / respaldo / sin_conexion / caido (solo en simulación)
     },
     expandidos: [],       // servidores agrupados (muchos clientes) con sus líneas desplegadas
+    vivo: { disponible: false, monitores: [], eventos: [], error: null }, // migración 016: estado en vivo (sonda / Uptime Kuma vía el bot)
     simulacion: { activa: false, caidos: [], atajos: [] }, // caidos = marcados a mano; atajos = ids de atajos encendidos
     tiposEquipo: [],      // tipos_equipo_red (007)
     redes: [],            // redes de la finca (007)
@@ -260,6 +262,46 @@ export function redMapa(){
 
 // Resultado de la simulación, o null si está apagada. Caen los marcados a
 // mano y los de los atajos encendidos.
+// ---------------------------------------------------------------------------
+// Estado en vivo (migración 016). Se detecta pidiendo estado_monitores: sin la
+// 016 (o sin permiso) el mapa sigue igual que antes. El bot escribe cada cambio
+// de la sonda y de Uptime Kuma; aquí se lee y se escucha por Realtime.
+// ---------------------------------------------------------------------------
+export async function refrescarEstadoVivo(){
+  const m = estadoMapa();
+  const [mo, ev] = await Promise.all([
+    opcional(sb.from("estado_monitores").select("*")),
+    opcional(sb.from("eventos_red").select("*").order("ocurrido_en", { ascending: false }).limit(50)),
+  ]);
+  m.vivo = { disponible: !mo.error, monitores: mo.error ? [] : (mo.data || []), eventos: ev.error ? [] : (ev.data || []), error: mo.error || null };
+  return m.vivo.disponible;
+}
+
+// Escucha cambios y llama a alCambiar(); devuelve la función para dejar de escuchar.
+export function suscribirEstadoVivo(alCambiar){
+  const m = estadoMapa();
+  if(!m.vivo.disponible || typeof sb.channel !== "function") return ()=>{};
+  const canal = sb.channel("mapa-estado-vivo")
+    .on("postgres_changes", { event: "*", schema: "public", table: "estado_monitores" }, p=>{
+      const fila = p.new && p.new.clave ? p.new : null;
+      const lista = m.vivo.monitores.filter(x=>x.clave !== (fila ? fila.clave : (p.old || {}).clave));
+      if(fila) lista.push(fila);
+      m.vivo.monitores = lista;
+      alCambiar();
+    })
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "eventos_red" }, p=>{
+      if(p.new) m.vivo.eventos = [p.new, ...m.vivo.eventos].slice(0, 50);
+      alCambiar();
+    })
+    .subscribe();
+  return ()=>{ try{ sb.removeChannel(canal); }catch(e){ /* ya cerrado */ } };
+}
+
+export function estadoVivoMapa(red = redMapa(), ahora = new Date()){
+  const m = estadoMapa();
+  return m.vivo.disponible ? calcularEstadoVivo(red, m.vivo.monitores, ahora) : null;
+}
+
 export function simulacionMapa(red = redMapa()){
   const m = estadoMapa();
   const s = m.simulacion;

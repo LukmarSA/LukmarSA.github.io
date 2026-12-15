@@ -12,6 +12,7 @@ import { GLIFO_RADIO } from "./leaflet.js";
 import { normalizarCobertura, textoCobertura } from "../../nucleo/cobertura.js";
 import { cargarTiposActivo } from "../../nucleo/datos.js";
 import { iconoTipoEquipo } from "./iconos-equipo.js";
+import { htmlResumenVivo, htmlVivoEquipo, puntoVivo } from "./vivo.js";
 import { haceRadioTipo, llevaMarcaRouter, textoRangos } from "../../nucleo/modo-red.js";
 
 const P = "inventario-tecnologico-";
@@ -206,6 +207,7 @@ export function htmlPanelResumen(ctx){
       <div class="${P}mapa-panel-titulo">Ubicaciones y radioenlaces</div>
       <div class="${P}mapa-panel-sub">Haz clic en un marcador para ver sus equipos y activos, y en un equipo para ver su camino hasta la raíz.${ctx.esAdmin ? " Clic derecho en el mapa para crear una ubicación ahí." : ""}</div>
     </div>
+    ${ctx.vivo && !ctx.simActiva ? htmlResumenVivo(ctx) : ""}
     ${ctx.red007 && ctx.puedeSimular ? htmlAtajos(ctx) : ""}
     ${ctx.simActiva ? htmlResumenSimulacion(ctx) : ""}
     ${ctx.cifras ? htmlCifras(ctx.cifras) : `<div class="${P}mapa-cifras">
@@ -229,7 +231,7 @@ export function htmlPanelResumen(ctx){
 // marcada y bloqueada, como la de un equipo).
 function htmlCaidaTodos(ctx, u, equipos){
   if(!ctx.puedeSimular || equipos.length < 2) return "";
-  const caidos = ctx.sim ? equipos.filter(e=>ctx.sim.caidos.has(e.id)) : [];
+  const caidos = ctx.simManual ? equipos.filter(e=>ctx.simManual.caidos.has(e.id)) : [];
   const manuales = new Set(ctx.simEstado.caidos || []);
   const todos = caidos.length === equipos.length;
   const parcial = caidos.length > 0 && !todos;
@@ -252,7 +254,7 @@ function htmlCaidaTodos(ctx, u, equipos){
 
 function htmlAtajos(ctx){
   const activos = new Set(ctx.simEstado.atajos || []);
-  const hayCaidas = !!(ctx.sim && ctx.sim.caidos.size);
+  const hayCaidas = !!(ctx.simManual && ctx.simManual.caidos.size);
   const filas = ctx.atajos.map(a=>{
     const on = activos.has(a.id);
     const n = (a.equipos || []).filter(id=>ctx.red.equipoPorId.has(id)).length;
@@ -514,7 +516,7 @@ function htmlEquipo(ctx, e, seleccionado, u = null){
   const clientes = ctx.red.clientes.get(e.id) || [];
   const st = ctx.sim ? ctx.sim.estado.get(e.id) : null;
   const sub = [e.modelo, activo ? fmtTag(activo) : (e.activo_id ? `activo #${e.activo_id}` : "")].filter(Boolean).join(" · ");
-  const caido = !!(ctx.sim && ctx.sim.caidos.has(e.id));
+  const caido = !!(ctx.simManual && ctx.simManual.caidos.has(e.id));
   // Caído solo por un atajo encendido: la casilla se ve marcada y bloqueada
   // (se levanta apagando el atajo).
   const porAtajo = caido && !(ctx.simEstado.caidos || []).includes(e.id) ? atajosQueLoApagan(e.id, { atajosActivos: ctx.simEstado.atajos, atajos: ctx.atajos }) : [];
@@ -540,7 +542,7 @@ function htmlEquipo(ctx, e, seleccionado, u = null){
       <button type="button" class="${P}mapa-fila" data-accion="seleccionar-equipo" data-id="${e.id}" aria-pressed="${seleccionado}" aria-expanded="${seleccionado}" title="${seleccionado ? "Plegar el detalle de este equipo" : "Desplegar su detalle y su camino hasta la raíz"}">
         <span class="${P}mapa-icono-radio"${icono.titulo ? ` title="${esc(icono.titulo)}"` : ""} data-icono-tipo="${esc(e.tipo_equipo || "")}">${icono.svg}</span>
         <span class="${P}mapa-fila-texto">
-          <span class="${P}mapa-fila-titulo" title="${esc(e.nombre)}">${esc(nombreEnUbicacion(ctx, e, u))}</span>
+          <span class="${P}mapa-fila-titulo" title="${esc(e.nombre)}">${puntoVivo(ctx, e)}${esc(nombreEnUbicacion(ctx, e, u))}</span>
           <span class="${P}mapa-fila-meta">${pillRolOTipo(ctx, e)}${marcaRouter(ctx, e)}${st ? pillEstado(st.estado) : ""}${red}${sub ? `<span class="${P}mapa-fila-sub">${esc(sub)}</span>` : ""}</span>
         </span>
         <span class="${P}mapa-contador" title="${plural(clientes.length, "cliente", "clientes")}">↓ ${clientes.length}</span>
@@ -616,6 +618,7 @@ function htmlEquipoDetalle(ctx, e, activo){
   const red = ctx.red;
   const st = ctx.sim ? ctx.sim.estado.get(e.id) : null;
   const caido = !!(ctx.sim && ctx.sim.caidos.has(e.id));
+  const caidoSim = !!(ctx.simManual && ctx.simManual.caidos.has(e.id));
   const principal = e.servidor_id !== null && e.servidor_id !== undefined ? describirConexion(red, e.id, e.servidor_id) : null;
   const camino = caminoARaiz(red, e.id, ctx.sim);
   const tramos = tramosDeCamino(red, camino, ctx.sim);
@@ -626,10 +629,10 @@ function htmlEquipoDetalle(ctx, e, activo){
   const raizAlcanzada = camino.length && red.rol.get(camino[camino.length - 1]) === "raiz" && (!ctx.sim || (ctx.sim.estado.get(camino[camino.length - 1]) || {}).conectado);
 
   const simulacion = `<div class="${P}mapa-sim-control">
-      ${btn("simular-caida", caido ? "✓ Simulando caída — quitar" : "Simular caída de este equipo", { id: e.id, pressed: caido, clase: `${P}mapa-btn-simular`, titulo: "Corta su enlace de subida solo en esta pantalla (no se guarda)" })}
-      ${ctx.sim && ctx.sim.caidos.size ? btn("restablecer-simulacion", "Restablecer simulación") : ""}
+      ${btn("simular-caida", caidoSim ? "✓ Simulando caída — quitar" : "Simular caída de este equipo", { id: e.id, pressed: caidoSim, clase: `${P}mapa-btn-simular`, titulo: "Corta su enlace de subida solo en esta pantalla (no se guarda)" })}
+      ${ctx.simManual && ctx.simManual.caidos.size ? btn("restablecer-simulacion", "Restablecer simulación") : ""}
     </div>
-    ${st ? `<div class="${P}mapa-sim-estado ${P}mapa-sim-estado-${st.estado}">${textoSimulacion(ctx, e, st)}</div>` : ""}`;
+    ${st && ctx.simActiva ? `<div class="${P}mapa-sim-estado ${P}mapa-sim-estado-${st.estado}">${textoSimulacion(ctx, e, st)}</div>` : ""}`;
 
   const servidor = bloqueDetalle("servidor", { etiqueta: "Servidor", titulo: "Servidor", cuerpo: principal ? `<div class="${P}mapa-enlace${caido ? ` ${P}mapa-enlace-cortado` : ""}">
           <div class="${P}mapa-enlace-cab"><span class="${P}mapa-enlace-flecha">↑</span> <button type="button" class="${P}mapa-enlace-texto" data-accion="seleccionar-equipo-mapa" data-id="${principal.servidor.id}"><strong>${esc(principal.servidor.nombre)}</strong></button> <span class="${P}mapa-muted">en ${esc(principal.ubicacionServidor ? principal.ubicacionServidor.nombre : "—")}</span>${caido ? ` <span class="${P}mapa-estado ${P}mapa-estado-caido">cortado</span>` : ""}</div>
@@ -680,6 +683,7 @@ function htmlEquipoDetalle(ctx, e, activo){
       cuerpo: respaldos.length ? `<ol class="${P}mapa-respaldos">${filasRespaldo}</ol>` : `<div class="${P}mapa-vacio">Sin respaldos: si pierde su servidor, queda sin conectividad.</div>` });
 
   return `<div class="${P}mapa-equipo-detalle">
+      ${htmlVivoEquipo(ctx, e)}
       ${ctx.puedeSimular ? simulacion : ""}
       <div class="${P}mapa-equipo-meta">${pillRolOTipo(ctx, e)}${marcaRouter(ctx, e)}${ctx.red007 && e.tipo_equipo && ctx.tipoPorValor.get(e.tipo_equipo) ? `<span class="${P}mapa-muted">${esc(ctx.tipoPorValor.get(e.tipo_equipo).etiqueta)}${e.referencia ? ` · ${esc(e.referencia)}` : ""}</span>` : ""}${chipRed(ctx, e)}</div>
       ${htmlDefineRed(ctx, e)}
