@@ -5826,6 +5826,317 @@ async function escenarioEmpresa(browser, base){
 
 // v22 publica lo ya hecho de la 015 apagado: sin la migración, la app no la
 // ve (pedir la columna ssids da 42703) y el mapa funciona como en la v21.
+// ---------------------------------------------------------------- v23: columnas
+const CLAVE_COLS = "inventario-tecnologico-tabla-columnas";
+const TAGC = "inventario-tecnologico-tag";
+const colsEncabezado = page=>page.evaluate(()=>[...document.querySelectorAll("#inventario-tecnologico-fila-encabezados > th")].map(th=>th.dataset.col));
+const colsFila = (page, id)=>page.evaluate(id=>[...document.querySelectorAll(`#inventario-tecnologico-tbody-activos tr[data-id="${id}"] > td`)].map(td=>[...td.classList].find(c=>c.startsWith("inventario-tecnologico-col-")).replace("inventario-tecnologico-col-", "")), id);
+const anchosEncabezado = page=>page.evaluate(()=>Object.fromEntries([...document.querySelectorAll("#inventario-tecnologico-fila-encabezados > th")].map(th=>[th.dataset.col, th.getBoundingClientRect().width])));
+const anchoTablaActivos = page=>page.evaluate(()=>document.querySelector(".inventario-tecnologico-tablewrap-activos table").getBoundingClientRect().width);
+const colsGuardadas = page=>page.evaluate(k=>JSON.parse(localStorage.getItem(k) || "null"), CLAVE_COLS);
+const ordenTabla = page=>page.evaluate(async ()=>{ const { state } = await import("/assets/js/inventario-tecnologico/nucleo/estado.js"); return `${state.orden.campo}:${state.orden.dir}`; });
+const centroDe = (page, sel)=>page.evaluate(sel=>{ const r = document.querySelector(sel).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, izq: r.left, der: r.right, ancho: r.width }; }, sel);
+const LABEL_COL = k=>`#inventario-tecnologico-fila-encabezados > th[data-col="${k}"] .inventario-tecnologico-th-label-text`;
+// Arrastra el encabezado de «clave» hasta antes de «destino» (null: pasada la mitad de la última, al final).
+async function arrastrarEncabezado(page, clave, destino, { antesDeSoltar } = {}){
+  const o = await centroDe(page, LABEL_COL(clave));
+  let x;
+  if(destino){ const d = await centroDe(page, `#inventario-tecnologico-fila-encabezados > th[data-col="${destino}"]`); x = d.izq + d.ancho * 0.25; }
+  else { const ths = await page.evaluate(()=>[...document.querySelectorAll('#inventario-tecnologico-fila-encabezados > th[data-col]:not([data-col="acciones"])')].map(th=>{ const r = th.getBoundingClientRect(); return { izq: r.left, ancho: r.width }; })); const u = ths[ths.length - 1]; x = u.izq + u.ancho * 0.85; }
+  await page.mouse.move(o.x, o.y);
+  await page.mouse.down();
+  await page.mouse.move(o.x + (x > o.x ? 8 : -8), o.y, { steps: 2 });
+  await page.mouse.move(x, o.y + 4, { steps: 8 });
+  if(antesDeSoltar) await antesDeSoltar(x);
+  await page.mouse.up();
+  await page.waitForTimeout(80);
+}
+async function arrastrarBorde(page, clave, dx, { antesDeSoltar } = {}){
+  const b = await centroDe(page, `[data-borde-col="${clave}"]`);
+  await page.mouse.move(b.x, b.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x + dx, b.y, { steps: 10 });
+  if(antesDeSoltar) await antesDeSoltar();
+  await page.mouse.up();
+  await page.waitForTimeout(50);
+}
+const filasGestor = page=>page.evaluate(()=>({
+  visibles: [...document.querySelectorAll('[data-cols-grupo="visibles"] [data-col-opt]')].map(f=>f.dataset.colOpt),
+  ocultas: [...document.querySelectorAll('[data-cols-grupo="ocultas"] [data-col-opt]')].map(f=>f.querySelector(".inventario-tecnologico-filter-opt-label").textContent),
+}));
+const columnasDeTodo = async page=>{ const x = await descargarExcel(page, "todo"); return { x, lap: x.tabla("Laptop").columnas, cel: x.tabla("Celular").columnas }; };
+
+async function escenarioColumnas(browser, base){
+  let { context, page, errores } = await abrirApp(browser, base, fixtureExcel(), { jszipReal: true });
+  await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+  const FABRICA = [TAGC, "tipo", "marca", "estado", "custodio", "propiedad", "acciones"];
+  const anchosFabrica = await anchosEncabezado(page);
+  const anchoTabla = await anchoTablaActivos(page);
+  const todoFabrica = await columnasDeTodo(page);
+
+  await verificar("v23: cada encabezado tiene su manija (se ve al pasar el mouse) y su borde para el ancho; Acciones, ninguno de los dos", async ()=>{
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify(FABRICA), JSON.stringify(await colsEncabezado(page)));
+    exigir(await cuenta(page, "#inventario-tecnologico-fila-encabezados .inventario-tecnologico-th-grip") === 6 && await cuenta(page, "#inventario-tecnologico-fila-encabezados [data-borde-col]") === 6, "manijas o bordes de más o de menos");
+    exigir(await cuenta(page, 'th[data-col="acciones"] .inventario-tecnologico-th-grip, th[data-col="acciones"] [data-borde-col]') === 0, "Acciones con manija o borde");
+    exigir(await cuenta(page, '[data-borde-col="propiedad"]') === 1, "la última antes de Acciones no tiene borde");
+    const opacidad = ()=>page.evaluate(()=>Number(getComputedStyle(document.querySelector('th[data-col="tipo"] .inventario-tecnologico-th-grip')).opacity));
+    exigir(await opacidad() === 0, "la manija se ve sin pasar el mouse");
+    await page.hover(LABEL_COL("tipo"));
+    await page.waitForTimeout(250);
+    exigir(await opacidad() > 0.5, "la manija no aparece al pasar el mouse: " + await opacidad());
+    await page.hover('[data-borde-col="tipo"]');
+    await page.waitForTimeout(250);
+    exigir(await page.evaluate(()=>getComputedStyle(document.querySelector('[data-borde-col="tipo"]')).cursor) === "col-resize", "el borde sin cursor de ancho");
+    await page.screenshot({ path: path.join(CAPTURAS, "v23-encabezados.png"), clip: { x: 0, y: 0, width: 1400, height: 330 } });
+  });
+
+  await verificar("v23: arrastrar el encabezado de Custodio antes de Tipo la mueve (encabezados y celdas), con una raya donde va a caer; no ordena y se guarda", async ()=>{
+    let durante = null;
+    await arrastrarEncabezado(page, "custodio", "tipo", { antesDeSoltar: async ()=>{
+      durante = await page.evaluate(()=>{
+        const raya = document.querySelector(".inventario-tecnologico-columna-destino"), fantasma = document.querySelector(".inventario-tecnologico-columna-fantasma");
+        const wrap = document.querySelector(".inventario-tecnologico-tablewrap-activos").getBoundingClientRect(), tipo = document.querySelector('th[data-col="tipo"]').getBoundingClientRect();
+        return { raya: raya ? raya.getBoundingClientRect().left + raya.getBoundingClientRect().width / 2 - wrap.left : null, esperado: tipo.left - wrap.left, igual: raya ? raya.classList.contains("inventario-tecnologico-columna-destino-igual") : null,
+          fantasma: fantasma ? fantasma.textContent : null, clase: document.body.classList.contains("inventario-tecnologico-moviendo-columna"), atenuada: document.querySelector('th[data-col="custodio"]').classList.contains("inventario-tecnologico-th-arrastrada") };
+      });
+      await page.screenshot({ path: path.join(CAPTURAS, "v23-arrastrando.png"), clip: { x: 0, y: 0, width: 1400, height: 420 } });
+    } });
+    exigir(durante && durante.raya !== null && Math.abs(durante.raya - durante.esperado) <= 2 && durante.igual === false && durante.fantasma === "Custodio" && durante.clase && durante.atenuada, JSON.stringify(durante));
+    const esperado = [TAGC, "custodio", "tipo", "marca", "estado", "propiedad", "acciones"];
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify(esperado), JSON.stringify(await colsEncabezado(page)));
+    exigir(JSON.stringify(await colsFila(page, 1)) === JSON.stringify(esperado), "las celdas no siguieron: " + JSON.stringify(await colsFila(page, 1)));
+    exigir(await cuenta(page, ".inventario-tecnologico-columna-destino, .inventario-tecnologico-columna-fantasma, .inventario-tecnologico-th-arrastrada") === 0, "quedó la raya, el fantasma o la columna atenuada");
+    exigir(await page.evaluate(()=>!document.body.classList.contains("inventario-tecnologico-moviendo-columna")), "quedó la clase del arrastre en body");
+    exigir(await ordenTabla(page) === "id:asc" && JSON.stringify(await idsTabla(page)) === "[1,2,3,4,5,6]", "el arrastre ordenó la tabla: " + await ordenTabla(page));
+    const g = await colsGuardadas(page);
+    exigir(g && g.v === 1 && JSON.stringify(g.orden) === JSON.stringify(esperado.slice(0, -1)) && g.visibles.includes("custodio"), JSON.stringify(g));
+  });
+
+  await verificar("v23: un clic en el nombre sigue ordenando, también si el mouse se movió menos de 5 px", async ()=>{
+    await page.click('[data-sort="marca"]');
+    exigir(await ordenTabla(page) === "marca:asc", await ordenTabla(page));
+    const o = await centroDe(page, '[data-sort="id"] .inventario-tecnologico-th-label-text');
+    await page.mouse.move(o.x, o.y); await page.mouse.down(); await page.mouse.move(o.x + 3, o.y + 1, { steps: 3 }); await page.mouse.up();
+    exigir(await ordenTabla(page) === "id:asc" && JSON.stringify(await colsEncabezado(page)) === JSON.stringify([TAGC, "custodio", "tipo", "marca", "estado", "propiedad", "acciones"]), await ordenTabla(page));
+  });
+
+  await verificar("v23: Esc durante el arrastre: la columna queda donde estaba y soltar después no ordena", async ()=>{
+    const o = await centroDe(page, LABEL_COL("estado"));
+    await page.mouse.move(o.x, o.y); await page.mouse.down();
+    await page.mouse.move(o.x - 250, o.y, { steps: 8 });
+    exigir(await cuenta(page, ".inventario-tecnologico-columna-destino") === 1, "no empezó el arrastre");
+    await page.keyboard.press("Escape");
+    exigir(await cuenta(page, ".inventario-tecnologico-columna-destino, .inventario-tecnologico-columna-fantasma") === 0, "Esc no quitó la raya");
+    await page.mouse.move(o.x, o.y, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForTimeout(80);
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify([TAGC, "custodio", "tipo", "marca", "estado", "propiedad", "acciones"]), JSON.stringify(await colsEncabezado(page)));
+    exigir(await ordenTabla(page) === "id:asc", "soltar después de Esc ordenó: " + await ordenTabla(page));
+  });
+
+  await verificar("v23: soltarla pasada la mitad de la última la deja al final (antes de Acciones); en su mismo lugar, raya gris y nada cambia", async ()=>{
+    await arrastrarEncabezado(page, TAGC, null);
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify(["custodio", "tipo", "marca", "estado", "propiedad", TAGC, "acciones"]), JSON.stringify(await colsEncabezado(page)));
+    const antes = await page.evaluate(k=>localStorage.getItem(k), CLAVE_COLS);
+    let igual = null;
+    await arrastrarEncabezado(page, "tipo", "marca", { antesDeSoltar: async ()=>{ igual = await page.evaluate(()=>document.querySelector(".inventario-tecnologico-columna-destino").classList.contains("inventario-tecnologico-columna-destino-igual")); } });
+    exigir(igual === true, "la raya no avisa que queda igual");
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify(["custodio", "tipo", "marca", "estado", "propiedad", TAGC, "acciones"]) && await page.evaluate(k=>localStorage.getItem(k), CLAVE_COLS) === antes, "cambió algo");
+    await arrastrarEncabezado(page, TAGC, "custodio");
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify([TAGC, "custodio", "tipo", "marca", "estado", "propiedad", "acciones"]), JSON.stringify(await colsEncabezado(page)));
+  });
+
+  await verificar("v23: arrastrar el borde de Tipo: lo que gana Tipo lo pierde Marca; las demás y la tabla quedan igual; las celdas siguen y se guarda", async ()=>{
+    const antes = await anchosEncabezado(page);
+    await arrastrarBorde(page, "tipo", 60, { antesDeSoltar: ()=>page.screenshot({ path: path.join(CAPTURAS, "v23-ancho.png"), clip: { x: 0, y: 0, width: 1400, height: 330 } }) });
+    const despues = await anchosEncabezado(page);
+    exigir(Math.abs(despues.tipo - antes.tipo - 60) <= 1.5 && Math.abs(antes.marca - despues.marca - 60) <= 1.5, JSON.stringify({ antes, despues }));
+    for(const k of [TAGC, "custodio", "estado", "propiedad", "acciones"]) exigir(Math.abs(despues[k] - antes[k]) <= 1, `cambió ${k}: ${antes[k]} → ${despues[k]}`);
+    exigir(Math.abs(await anchoTablaActivos(page) - anchoTabla) <= 1, "cambió el ancho de la tabla");
+    const td = await page.evaluate(()=>document.querySelector('#inventario-tecnologico-tbody-activos tr[data-id="1"] td.inventario-tecnologico-col-tipo').getBoundingClientRect().width);
+    exigir(Math.abs(td - despues.tipo) <= 1, "las celdas no siguieron el ancho: " + td);
+    const g = await colsGuardadas(page);
+    exigir(g.anchos && typeof g.anchos.tipo === "number" && typeof g.anchos.marca === "number" && Math.abs(g.anchos.tipo + g.anchos.marca - 3.4) < 0.001 && g.anchos.tipo > 1.9, JSON.stringify(g.anchos));
+    exigir(await ordenTabla(page) === "id:asc" && await page.evaluate(()=>!document.body.classList.contains("inventario-tecnologico-ajustando-columna")), "el borde ordenó la tabla o quedó la clase");
+  });
+
+  await verificar("v23: el borde no deja a la de al lado por debajo de su mínimo, ni a Acciones más angosta que sus botones en una línea", async ()=>{
+    await arrastrarBorde(page, "tipo", 2000);
+    const a = await anchosEncabezado(page);
+    exigir(Math.abs(a.marca - 56) <= 1.5, "Marca: " + a.marca);
+    await arrastrarBorde(page, "propiedad", 2000);
+    const info = await page.evaluate(()=>{
+      const th = document.querySelector('th[data-col="acciones"]').getBoundingClientRect().width;
+      const filas = [...document.querySelectorAll("#inventario-tecnologico-tbody-activos .inventario-tecnologico-cell-actions")].map(c=>new Set([...c.children].map(b=>Math.round(b.getBoundingClientRect().top))).size);
+      return { th, unaLinea: filas.every(n=>n <= 1) };
+    });
+    exigir(info.unaLinea && info.th < 260, JSON.stringify(info));
+    await arrastrarBorde(page, "propiedad", -2000);
+    exigir(Math.abs((await anchosEncabezado(page)).propiedad - 56) <= 1.5, "Propiedad no se achicó hasta su mínimo");
+  });
+
+  await verificar("v23: un clic fuera de los encabezados justo después de soltar un borde no se pierde", async ()=>{
+    await arrastrarBorde(page, "estado", 20);
+    await page.click("#inventario-tecnologico-btn-columnas");
+    await page.waitForSelector('[data-cols-grupo="visibles"]', { timeout: 2000 });
+    await cerrarModales(page);
+  });
+
+  await verificar("v23: doble clic en el borde: la columna vuelve a su ancho de fábrica (las demás conservan el suyo)", async ()=>{
+    await page.dblclick('[data-borde-col="tipo"]');
+    const g = await colsGuardadas(page);
+    exigir(!("tipo" in g.anchos) && "marca" in g.anchos, JSON.stringify(g.anchos));
+    const esperado = await page.evaluate(async ()=>{ const c = await import("/assets/js/inventario-tecnologico/ui/listado/columnas.js"); return c.porcentajesVisibles().get("tipo"); });
+    const real = (await anchosEncabezado(page)).tipo / await anchoTablaActivos(page) * 100;
+    exigir(Math.abs(real - esperado) < 0.3, `${real} vs ${esperado}`);
+    for(const k of ["marca", "propiedad", "estado", "custodio"]) await page.dblclick(`[data-borde-col="${k}"]`);
+  });
+
+  await verificar("v23: «☰ Columnas»: las visibles en el orden de la tabla con ↑ ↓ (la primera no sube, la última no baja; Tag fija como visible) y las ocultas abajo, en orden alfabético", async ()=>{
+    await page.click("#inventario-tecnologico-btn-columnas");
+    await page.waitForSelector('[data-cols-grupo="visibles"]');
+    const f = await filasGestor(page);
+    exigir(JSON.stringify(f.visibles) === JSON.stringify([TAGC, "custodio", "tipo", "marca", "estado", "propiedad"]), JSON.stringify(f.visibles));
+    exigir(JSON.stringify(f.ocultas) === JSON.stringify([...f.ocultas].sort((a, b)=>a.localeCompare(b, "es"))) && f.ocultas.includes("Cargo") && !f.ocultas.includes(""), JSON.stringify(f.ocultas));
+    exigir(await page.isDisabled(`[data-col-mover="${TAGC}"][data-col-delta="-1"]`) && await page.isDisabled('[data-col-mover="propiedad"][data-col-delta="1"]') && !(await page.isDisabled('[data-col-mover="tipo"][data-col-delta="-1"]')), "botones habilitados de más o de menos");
+    exigir(await page.isChecked(`[data-col-toggle="${TAGC}"]`) && await page.isDisabled(`[data-col-toggle="${TAGC}"]`), "Tag se puede ocultar");
+    exigir((await texto(page, '[data-col-opt="custodio"]')).trim() === "Custodio", "el texto de la fila: " + await texto(page, '[data-col-opt="custodio"]'));
+  });
+
+  await verificar("v23: ↓ y ↑ mueven la columna en la tabla y el foco sigue en el botón (también con Enter)", async ()=>{
+    await page.click('[data-col-mover="custodio"][data-col-delta="1"]');
+    exigir(JSON.stringify((await filasGestor(page)).visibles) === JSON.stringify([TAGC, "tipo", "custodio", "marca", "estado", "propiedad"]), JSON.stringify((await filasGestor(page)).visibles));
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify([TAGC, "tipo", "custodio", "marca", "estado", "propiedad", "acciones"]), "la tabla no siguió: " + JSON.stringify(await colsEncabezado(page)));
+    const foco = ()=>page.evaluate(()=>document.activeElement ? `${document.activeElement.dataset.colMover}:${document.activeElement.dataset.colDelta}` : null);
+    exigir(await foco() === "custodio:1", "foco: " + await foco());
+    await page.keyboard.press("Enter");
+    exigir(JSON.stringify((await filasGestor(page)).visibles) === JSON.stringify([TAGC, "tipo", "marca", "custodio", "estado", "propiedad"]) && await foco() === "custodio:1", "Enter: " + JSON.stringify((await filasGestor(page)).visibles));
+    await page.click('[data-col-mover="custodio"][data-col-delta="-1"]');
+    await page.keyboard.press("Enter");
+    exigir(JSON.stringify((await filasGestor(page)).visibles) === JSON.stringify([TAGC, "custodio", "tipo", "marca", "estado", "propiedad"]) && await foco() === "custodio:-1", "↑: " + JSON.stringify((await filasGestor(page)).visibles));
+    await page.click(`[data-col-mover="${TAGC}"][data-col-delta="1"]`);
+    exigir(await foco() === `${TAGC}:1`, "foco tras bajar Tag: " + await foco());
+    await page.click(`[data-col-mover="${TAGC}"][data-col-delta="-1"]`);
+    exigir(await foco() === `${TAGC}:1`, "si el botón queda deshabilitado (Tag ya es la primera), el foco pasa al otro: " + await foco());
+  });
+
+  await verificar("v23: mostrar una columna la pone junto a la que tiene antes de fábrica (Cargo tras Custodio, Serie tras Propiedad); el buscador filtra y esconde el grupo vacío", async ()=>{
+    await page.check('[data-col-toggle="cargo"]');
+    await page.check('[data-col-toggle="serie"]');
+    const esperado = [TAGC, "custodio", "cargo", "tipo", "marca", "estado", "propiedad", "serie"];
+    exigir(JSON.stringify((await filasGestor(page)).visibles) === JSON.stringify(esperado), JSON.stringify((await filasGestor(page)).visibles));
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify([...esperado, "acciones"]), JSON.stringify(await colsEncabezado(page)));
+    exigir(await page.evaluate(()=>document.activeElement && document.activeElement.dataset.colToggle) === "serie", "el foco no quedó en la casilla");
+    await page.fill("#inventario-tecnologico-filtro-cols-texto", "carg");
+    const vis = await page.evaluate(()=>({ filas: [...document.querySelectorAll("#inventario-tecnologico-lista-cols [data-col-opt]")].filter(f=>f.style.display !== "none").map(f=>f.dataset.colOpt), ocultas: document.querySelector('[data-cols-grupo="ocultas"]').style.display }));
+    exigir(JSON.stringify(vis.filas) === '["cargo"]' && vis.ocultas === "none", JSON.stringify(vis));
+    await page.fill("#inventario-tecnologico-filtro-cols-texto", "");
+    await page.screenshot({ path: path.join(CAPTURAS, "v23-gestor-columnas.png") });
+    await cerrarModales(page);
+  });
+
+  const anchosAntesDeRecargar = await anchosEncabezado(page);
+  await arrastrarBorde(page, "marca", 40);
+  const anchosConMarca = await anchosEncabezado(page);
+  await verificar("v23: al recargar quedan el orden, los anchos y las columnas visibles", async ()=>{
+    exigir(Math.abs(anchosConMarca.marca - anchosAntesDeRecargar.marca - 40) <= 1.5, "no cambió el ancho de Marca");
+    await page.reload();
+    await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify([TAGC, "custodio", "cargo", "tipo", "marca", "estado", "propiedad", "serie", "acciones"]), JSON.stringify(await colsEncabezado(page)));
+    const a = await anchosEncabezado(page);
+    for(const k of Object.keys(anchosConMarca)) exigir(Math.abs(a[k] - anchosConMarca[k]) <= 1, `${k}: ${anchosConMarca[k]} → ${a[k]}`);
+  });
+
+  await verificar("v23: Excel «Como se ve en la tabla» sale en el orden de la tabla", async ()=>{
+    const x = await descargarExcel(page, "vista");
+    exigir(JSON.stringify(x.tabla("Laptop").columnas) === JSON.stringify(["No.", "Tag", "Custodio", "Cargo", "Tipo", "Marca", "Estado", "Propiedad", "Serie"]), x.tabla("Laptop").columnas.join("|"));
+    exigir(JSON.stringify(x.tabla("Cable USB").columnas) === JSON.stringify(["No.", "Tag", "Custodio", "Cargo", "Tipo", "Marca", "Estado", "Propiedad"]), x.tabla("Cable USB").columnas.join("|"));
+  });
+
+  await verificar("v23: Excel «Todo» con un orden propio: primero las columnas de la tabla en su orden y después las demás en el de siempre; la nota del menú y la línea 7 lo dicen", async ()=>{
+    await page.click("#inventario-tecnologico-btn-exportar");
+    const nota = (await texto(page, '[data-nota-excel="todo"]')).trim();
+    await page.click("#inventario-tecnologico-f-texto");
+    exigir(nota === "6 activos · todas las columnas (primero las de la tabla, en su orden) y el historial de custodia", nota);
+    const { x, lap, cel } = await columnasDeTodo(page);
+    const primero = ["No.", "Tag", "Custodio", "Cargo", "Tipo", "Marca", "Estado", "Propiedad", "Serie"];
+    const esperado = [...primero, ...todoFabrica.lap.filter(c=>!primero.includes(c))];
+    exigir(JSON.stringify(lap) === JSON.stringify(esperado), "Laptop: " + lap.join("|") + " ≠ " + esperado.join("|"));
+    exigir(lap.length === todoFabrica.lap.length && cel[cel.length - 2] === "Gmail" && cel[cel.length - 1] === "Contraseña", "Celular: " + cel.join("|"));
+    exigir(x.celda("A7") === "Todos los activos · 6 activos · todas las columnas, primero las de la tabla en su orden", x.celda("A7"));
+    exigir(JSON.stringify(x.hojas) === '["Activos","historial_custodia"]', JSON.stringify(x.hojas));
+  });
+
+  await verificar("v23: «↺ Restablecer columnas por defecto» devuelve las visibles, el orden y los anchos de fábrica, borra lo guardado y «Todo» vuelve a su orden", async ()=>{
+    await page.click("#inventario-tecnologico-btn-columnas");
+    await page.click("#inventario-tecnologico-btn-restablecer-columnas");
+    await page.waitForSelector('[data-cols-grupo="visibles"]');
+    exigir(JSON.stringify((await filasGestor(page)).visibles) === JSON.stringify(FABRICA.slice(0, -1)), JSON.stringify((await filasGestor(page)).visibles));
+    await cerrarModales(page);
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify(FABRICA), JSON.stringify(await colsEncabezado(page)));
+    const a = await anchosEncabezado(page);
+    for(const k of FABRICA) exigir(Math.abs(a[k] - anchosFabrica[k]) <= 1, `${k}: ${anchosFabrica[k]} → ${a[k]}`);
+    exigir(await colsGuardadas(page) === null, "quedó algo guardado");
+    const { lap } = await columnasDeTodo(page);
+    exigir(JSON.stringify(lap) === JSON.stringify(todoFabrica.lap), lap.join("|"));
+    exigir(todoFabrica.lap.slice(0, 4).join("|") === "No.|Tag|Empresa|Tipo", "el orden de fábrica de «Todo» cambió: " + todoFabrica.lap.join("|"));
+  });
+
+  await verificar("v23: lo guardado con basura no rompe la tabla: se toma lo que sirve y lo demás queda de fábrica", async ()=>{
+    await page.evaluate(k=>localStorage.setItem(k, JSON.stringify({ v: 1, visibles: ["tipo", 5], orden: ["no-existe", "propiedad", null], anchos: { tipo: "x", marca: -3 } })), CLAVE_COLS);
+    await page.reload();
+    await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify([TAGC, "tipo", "acciones"]), JSON.stringify(await colsEncabezado(page)));
+    for(const raro of ["{", "[1,2]", JSON.stringify({ v: 9, visibles: ["tipo"] })]){
+      await page.evaluate(([k, v])=>localStorage.setItem(k, v), [CLAVE_COLS, raro]);
+      await page.reload();
+      await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+      exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify(FABRICA), raro + " → " + JSON.stringify(await colsEncabezado(page)));
+    }
+    await page.evaluate(k=>localStorage.removeItem(k), CLAVE_COLS);
+  });
+  await verificar("sin errores de JavaScript (mover y cambiar el ancho de las columnas)", async ()=>{ exigir(errores.length === 0, errores.join(" | ")); });
+  await context.close();
+
+  // ---- celular: la tabla de dos columnas no cambia (pero sigue el orden guardado)
+  ({ context, page, errores } = await abrirApp(browser, base, fixtureExcel(), { viewport: { width: 390, height: 844 }, tactil: true }));
+  await page.evaluate(k=>localStorage.setItem(k, JSON.stringify({ v: 1, visibles: ["inventario-tecnologico-tag", "tipo", "marca", "estado", "custodio", "propiedad", "acciones"], orden: ["inventario-tecnologico-tag", "custodio", "tipo", "marca", "estado", "propiedad"], anchos: { custodio: 4 } })), CLAVE_COLS);
+  await page.reload();
+  await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+  await verificar("v23 en celular: solo Custodio y Tipo (en el orden guardado), sin manijas ni bordes, y el filtro de la primera abre hacia la derecha", async ()=>{
+    const vis = await page.evaluate(()=>[...document.querySelectorAll("#inventario-tecnologico-fila-encabezados > th")].filter(th=>getComputedStyle(th).display !== "none").map(th=>({ col: th.dataset.col, ancho: th.getBoundingClientRect().width })));
+    exigir(JSON.stringify(vis.map(v=>v.col)) === '["custodio","tipo"]', JSON.stringify(vis));
+    exigir(Math.abs(vis[0].ancho / (vis[0].ancho + vis[1].ancho) - 0.54) < 0.02, "los anchos de celular no se respetan: " + JSON.stringify(vis));
+    exigir(await page.evaluate(()=>[...document.querySelectorAll(".inventario-tecnologico-th-grip, [data-borde-col]")].every(e=>getComputedStyle(e).display === "none")), "se ven manijas o bordes");
+    exigir(await page.evaluate(()=>document.querySelector('th[data-col="custodio"]').classList.contains("inventario-tecnologico-th-primera-movil") && !document.querySelector('th[data-col="tipo"]').classList.contains("inventario-tecnologico-th-primera-movil")), "la clase de la primera no está en Custodio");
+    await page.tap('[data-filtro-btn="custodioClase"]');
+    await page.waitForSelector('.inventario-tecnologico-filter-opt[data-filtro-opt-campo="custodioClase"]', { state: "visible", timeout: 3000 });
+    const r = await page.evaluate(()=>{ const p = document.querySelector('th[data-col="custodio"] .inventario-tecnologico-filter-panel').getBoundingClientRect(); return { izq: p.left, der: p.right }; });
+    exigir(r.izq >= 0 && r.der <= 391, "el panel del filtro se sale de la pantalla: " + JSON.stringify(r));
+    await page.screenshot({ path: path.join(CAPTURAS, "v23-celular.png") });
+  });
+  await verificar("v23 en celular: arrastrar un encabezado no mueve nada", async ()=>{
+    await page.evaluate(()=>document.activeElement && document.activeElement.blur());
+    const o = await centroDe(page, LABEL_COL("tipo"));
+    await page.mouse.move(o.x, o.y); await page.mouse.down(); await page.mouse.move(o.x - 200, o.y, { steps: 8 }); await page.mouse.up();
+    await page.waitForTimeout(80);
+    exigir(await cuenta(page, ".inventario-tecnologico-columna-destino, .inventario-tecnologico-columna-fantasma") === 0, "empezó un arrastre");
+    exigir(JSON.stringify(await colsEncabezado(page)) === JSON.stringify([TAGC, "custodio", "tipo", "marca", "estado", "propiedad", "acciones"]), JSON.stringify(await colsEncabezado(page)));
+  });
+  await verificar("v23 en celular, de fábrica: Tipo primero y su filtro dentro de la pantalla", async ()=>{
+    await page.evaluate(k=>localStorage.removeItem(k), CLAVE_COLS);
+    await page.reload();
+    await page.waitForSelector("#inventario-tecnologico-tbody-activos tr[data-id]");
+    exigir(await page.evaluate(()=>document.querySelector('th[data-col="tipo"]').classList.contains("inventario-tecnologico-th-primera-movil")), "la clase de la primera no está en Tipo");
+    await page.tap('[data-filtro-btn="tipo"]');
+    await page.waitForSelector('.inventario-tecnologico-filter-opt[data-filtro-opt-campo="tipo"]', { state: "visible", timeout: 3000 });
+    const r = await page.evaluate(()=>{ const p = document.querySelector('th[data-col="tipo"] .inventario-tecnologico-filter-panel').getBoundingClientRect(), b = document.querySelector('[data-filtro-btn="tipo"]').getBoundingClientRect(); return { izq: p.left, der: p.right, arriba: p.top, boton: b.bottom }; });
+    exigir(r.izq >= 0 && r.der <= 391 && Math.abs(r.arriba - r.boton) < 12, "el panel del filtro de Tipo: " + JSON.stringify(r));
+  });
+  await verificar("sin errores de JavaScript (columnas en celular)", async ()=>{ exigir(errores.length === 0, errores.join(" | ")); });
+  await context.close();
+}
+
 async function escenarioSin015(browser, base){
   for(const m015 of [false, true]){
     const fx = fixtureCapa3({ m014: true });
@@ -5848,7 +6159,7 @@ const base = `http://127.0.0.1:${srv.address().port}`;
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 try{
   // SOLO=plano (u otro nombre) corre un solo escenario, para depurar.
-  const escenarios = { admin: escenarioAdmin, permisos: escenarioPermisos, fallas: escenarioFallas, celular: escenarioCelular, plano: escenarioPlano, torre: escenarioTorre, red: escenarioRed, medio: escenarioMedio, lote: escenarioLote, redes: escenarioRedes, piscinas: escenarioPiscinas, servidor: escenarioServidor, herencia: escenarioHerencia, pantalla: escenarioPantalla, activo: escenarioActivo, campos: escenarioCampos, sin012: escenarioSin012, vacias: escenarioVacias, grosor0: escenarioGrosorCero, filtros: escenarioFiltros, solo: escenarioSoloTabla, buscar: escenarioBuscar, franjas: escenarioFranjas, tooltip: escenarioTooltip, cobertura: escenarioCobertura, tarjeta: escenarioTarjeta, todos: escenarioTodos, capa3: escenarioCapa3, visitante: escenarioVisitante, cableado: escenarioCableado, bolitas: escenarioBolitas, cifras: escenarioCifras, lineas: escenarioLineas, excel: escenarioExcel, empresa: escenarioEmpresa, sin015: escenarioSin015 };
+  const escenarios = { admin: escenarioAdmin, permisos: escenarioPermisos, fallas: escenarioFallas, celular: escenarioCelular, plano: escenarioPlano, torre: escenarioTorre, red: escenarioRed, medio: escenarioMedio, lote: escenarioLote, redes: escenarioRedes, piscinas: escenarioPiscinas, servidor: escenarioServidor, herencia: escenarioHerencia, pantalla: escenarioPantalla, activo: escenarioActivo, campos: escenarioCampos, sin012: escenarioSin012, vacias: escenarioVacias, grosor0: escenarioGrosorCero, filtros: escenarioFiltros, solo: escenarioSoloTabla, buscar: escenarioBuscar, franjas: escenarioFranjas, tooltip: escenarioTooltip, cobertura: escenarioCobertura, tarjeta: escenarioTarjeta, todos: escenarioTodos, capa3: escenarioCapa3, visitante: escenarioVisitante, cableado: escenarioCableado, bolitas: escenarioBolitas, cifras: escenarioCifras, lineas: escenarioLineas, excel: escenarioExcel, empresa: escenarioEmpresa, sin015: escenarioSin015, columnas: escenarioColumnas };
   // SOLO=plano o SOLO=plano,torre (varios, separados por comas).
   const solo = process.env.SOLO ? process.env.SOLO.split(",").map(x=>x.trim()).filter(Boolean) : null;
   for(const [nombre, fn] of Object.entries(escenarios)) if(!solo || solo.includes(nombre)) await fn(browser, base);

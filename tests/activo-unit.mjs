@@ -252,5 +252,84 @@ ok(d2 === '<xdr:wsDr><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOf
 ok(XA.logoConTamanoFijo("<xdr:wsDr></xdr:wsDr>") === "<xdr:wsDr></xdr:wsDr>", "sin logo, no cambia nada");
 ok(XA.columnaDespuesDelLogo([6, 10, 20, 12], 200) === 4 && XA.columnaDespuesDelLogo([60], 10) === 2 && XA.columnaDespuesDelLogo([6, 6], 1000) === 3, "la primera columna que empieza después del logo");
 
+
+// ---------------------------------------------------------------------------
+// v23: el orden y el ancho de las columnas de la tabla (nucleo/columnas-tabla.js)
+// ---------------------------------------------------------------------------
+const CT = await import("../assets/js/inventario-tecnologico/nucleo/columnas-tabla.js");
+const FAB = ["inventario-tecnologico-tag","tipo","marca","modelo","nombre","estado","custodio","cargo","empresacustodio","fechaentrega","propiedad","serie","so","ram","disco","procesador","macwifi","maceth","fecha","proveedor","valorcompra","valoractual","vidautil","color","longitud","acciones"];
+const VIS = new Set(["inventario-tecnologico-tag","tipo","marca","estado","custodio","propiedad","acciones"]);
+const TAG = "inventario-tecnologico-tag";
+const igual = (a, b)=>JSON.stringify(a) === JSON.stringify(b);
+
+ok(igual(CT.mezclarOrden(FAB, null), FAB) && igual(CT.mezclarOrden(FAB, []), FAB) && igual(CT.mezclarOrden(FAB, "x"), FAB), "sin orden guardado: el de fábrica");
+const propio = [TAG, "custodio", "tipo", "marca", "estado", "propiedad"];
+const m = CT.mezclarOrden(FAB, propio);
+ok(m.length === FAB.length && new Set(m).size === FAB.length && m[m.length - 1] === "acciones", "mezclado: todas las columnas, una vez, y Acciones al final");
+ok(igual(CT.ordenVisible(m, VIS), [...propio, "acciones"]), "las visibles quedan en el orden guardado");
+ok(m.indexOf("cargo") === m.indexOf("custodio") + 1 && m.indexOf("empresacustodio") === m.indexOf("cargo") + 1 && m.indexOf("fechaentrega") === m.indexOf("empresacustodio") + 1, "una oculta va justo después de la que tiene antes de fábrica (Cargo tras Custodio, esté donde esté)");
+ok(m.indexOf("modelo") === m.indexOf("marca") + 1 && m.indexOf("nombre") === m.indexOf("modelo") + 1 && m.indexOf("serie") === m.indexOf("propiedad") + 1, "lo mismo para Modelo, Nombre y Serie");
+const sucio = CT.mezclarOrden(FAB, ["vieja", "tipo", "tipo", 3, "", "acciones", TAG, null]);
+ok(sucio[0] === "tipo" && igual(CT.ordenVisible(sucio, new Set(["tipo", TAG])), ["tipo", TAG]) && sucio.length === FAB.length && !sucio.includes("vieja") && sucio[sucio.length - 1] === "acciones", "se descartan claves que ya no existen, repetidas, que no son texto y Acciones");
+const conCampo = [...FAB.slice(0, -1), "campo:imei", "acciones"];
+const mc = CT.mezclarOrden(conCampo, ["longitud", TAG]);
+ok(mc[0] === "longitud" && mc[1] === "campo:imei" && mc[mc.length - 1] === "acciones", "una columna nueva (un campo nuevo) va después de la que tiene antes de fábrica");
+ok(igual(CT.mezclarOrden(["a", "b"], ["b"]), ["a", "b"]) && igual(CT.mezclarOrden(["a", "b", "c"], ["c", "a"]), ["c", "a", "b"]), "casos chicos: la primera de fábrica que falta va al principio si no tiene anterior");
+
+ok(!CT.esOrdenPropio(FAB, null, VIS) && !CT.esOrdenPropio(FAB, [], VIS), "sin orden guardado no hay orden propio");
+ok(!CT.esOrdenPropio(FAB, [TAG, "tipo", "marca", "estado", "custodio", "propiedad"], VIS), "el orden de fábrica guardado no es propio");
+ok(CT.esOrdenPropio(FAB, propio, VIS), "Custodio antes de Tipo es un orden propio");
+ok(!CT.esOrdenPropio(FAB, [TAG, "tipo", "serie", "marca", "estado", "custodio", "propiedad"], VIS), "solo cuenta el orden de las visibles (una oculta en otro lugar no lo hace propio)");
+ok(igual(CT.ordenParaGuardar(FAB, m, VIS), propio) && CT.ordenParaGuardar(FAB, FAB, VIS) === null && CT.ordenParaGuardar(FAB, null, VIS) === null, "se guarda la lista de las visibles (sin Acciones) o null si es la de fábrica");
+
+const mv = CT.moverAntesDe(FAB, "custodio", "tipo");
+ok(mv.indexOf("custodio") === mv.indexOf("tipo") - 1 && mv.length === FAB.length, "mover Custodio antes de Tipo");
+const alFinal = CT.moverAntesDe(FAB, TAG, null);
+ok(alFinal[alFinal.length - 2] === TAG && alFinal[alFinal.length - 1] === "acciones", "null: al final, antes de Acciones");
+ok(igual(CT.moverAntesDe(FAB, TAG, "acciones"), alFinal) && igual(CT.moverAntesDe(FAB, TAG, "no-existe"), alFinal), "antes de Acciones o de una que no existe: al final");
+ok(igual(CT.moverAntesDe(FAB, "acciones", TAG), FAB) && igual(CT.moverAntesDe(FAB, "tipo", "tipo"), FAB) && igual(CT.moverAntesDe(FAB, "inexistente", "tipo"), FAB), "Acciones no se mueve; antes de sí misma o una que no está: igual");
+
+const ov = o=>CT.ordenVisible(o, VIS).filter(k=>k !== "acciones");
+ok(igual(ov(CT.moverEntreVisibles(FAB, VIS, "estado", -1)), [TAG, "tipo", "estado", "marca", "custodio", "propiedad"]), "subir Estado: queda antes de Marca (las ocultas en medio no cuentan)");
+ok(igual(ov(CT.moverEntreVisibles(FAB, VIS, "estado", 1)), [TAG, "tipo", "marca", "custodio", "estado", "propiedad"]), "bajar Estado: queda después de Custodio");
+ok(igual(ov(CT.moverEntreVisibles(FAB, VIS, "propiedad", 1)), [TAG, "tipo", "marca", "estado", "custodio", "propiedad"]) && igual(CT.moverEntreVisibles(FAB, VIS, TAG, -1), FAB), "la última no baja y la primera no sube");
+ok(igual(ov(CT.moverEntreVisibles(FAB, VIS, "custodio", 1)), [TAG, "tipo", "marca", "estado", "propiedad", "custodio"]), "bajar la penúltima la deja última (antes de Acciones)");
+ok(igual(CT.moverEntreVisibles(FAB, VIS, "serie", -1), FAB) && igual(CT.moverEntreVisibles(FAB, VIS, "tipo", 0), FAB), "una oculta o sin paso: igual");
+
+const cols3 = [{ key: "a", izq: 0, ancho: 100 }, { key: "b", izq: 100, ancho: 50 }, { key: "c", izq: 150, ancho: 200 }];
+ok(CT.destinoArrastre(cols3, 10) === "a" && CT.destinoArrastre(cols3, 60) === "b" && CT.destinoArrastre(cols3, 130) === "c" && CT.destinoArrastre(cols3, 260) === null && CT.destinoArrastre([], 5) === null, "soltar: antes de la columna cuya mitad queda a la derecha del mouse; pasada la mitad de la última, al final");
+ok(CT.mismoLugar(FAB, "tipo", "tipo", VIS) && CT.mismoLugar(FAB, "tipo", "marca", VIS) && !CT.mismoLugar(FAB, "tipo", "estado", VIS), "soltarla antes de sí misma o de la siguiente la deja donde estaba");
+ok(CT.mismoLugar(FAB, "marca", "estado", VIS) && !CT.mismoLugar(FAB, "marca", "estado"), "con las visibles, las ocultas que hay en medio no cuentan");
+
+ok(CT.pesoValido(1.5) && !CT.pesoValido("2") && !CT.pesoValido(NaN) && !CT.pesoValido(-1) && !CT.pesoValido(0) && !CT.pesoValido(1000) && !CT.pesoValido(Infinity), "peso válido: un número dentro del rango");
+const defs3 = [{ key: "tipo", weight: 1.9 }, { key: "marca", weight: 1.5 }, { key: "constructor", weight: 1 }];
+ok(igual(CT.pesosDe(defs3, { tipo: 3, marca: "2" }), [3, 1.5, 1]) && igual(CT.pesosDe(defs3, null), [1.9, 1.5, 1]), "pesos: el propio si es válido; si no, el de fábrica (tampoco toma nada heredado del objeto)");
+const pc = CT.porcentajes([1, 1, 2]);
+ok(pc[0] === 25 && pc[2] === 50 && Math.abs(pc.reduce((s, v)=>s + v, 0) - 100) < 1e-9 && igual(CT.porcentajes([0, 0]), [0, 0]), "porcentajes que suman 100 (y ceros si no hay pesos)");
+
+const r1 = CT.repartirAncho({ pesoA: 2, pesoB: 2, pxA: 200, pxB: 200, delta: 50 });
+ok(r1.pxA === 250 && r1.pxB === 150 && r1.pesoA === 2.5 && r1.pesoB === 1.5, "lo que gana una columna lo pierde la de al lado (y la suma de los pesos no cambia)");
+const r2 = CT.repartirAncho({ pesoA: 2, pesoB: 2, pxA: 200, pxB: 200, delta: 500 });
+ok(r2.pxB === CT.ANCHO_MINIMO_PX && r2.pxA === 400 - CT.ANCHO_MINIMO_PX && Math.abs(r2.pesoA + r2.pesoB - 4) < 1e-9, "la de al lado no baja de su mínimo");
+const r3 = CT.repartirAncho({ pesoA: 2, pesoB: 2, pxA: 200, pxB: 200, delta: -500, minA: 80 });
+ok(r3.pxA === 80 && r3.delta === -120, "la que se achica tampoco baja de su mínimo");
+const r4 = CT.repartirAncho({ pesoA: 3, pesoB: 0.4, pxA: 300, pxB: 40, delta: 0, minB: 56 });
+const r5 = CT.repartirAncho({ pesoA: 3, pesoB: 0.4, pxA: 300, pxB: 40, delta: 10, minB: 56 });
+const r6 = CT.repartirAncho({ pesoA: 3, pesoB: 0.4, pxA: 300, pxB: 40, delta: -10, minB: 56 });
+ok(r4.pxB === 40 && r4.pesoB === 0.4 && r4.pesoA === 3 && r5.pxB === 40 && r6.pxB === 50, "si ya era más angosta que su mínimo, no salta: solo puede crecer");
+
+ok(igual(CT.ordenarParaTodo(["tag", "empresa", "tipo", "marca", "custodio", "tipocustodio", "gmail"], ["tag", "custodio", "tipo", "acciones", "custodio"]), ["tag", "custodio", "tipo", "empresa", "marca", "tipocustodio", "gmail"]), "«Todo»: primero las de la tabla en su orden; después, las demás en el suyo");
+ok(igual(CT.ordenarParaTodo(["a", "b"], []), ["a", "b"]), "«Todo» sin visibles: igual");
+
+ok(CT.leerPreferencias(null) === null && CT.leerPreferencias("") === null && CT.leerPreferencias("{") === null && CT.leerPreferencias("[]") === null && CT.leerPreferencias('{"v":2}') === null && CT.leerPreferencias("123") === null, "lo guardado que no sirve (o de otra versión) se descarta entero");
+const lp = CT.leerPreferencias(JSON.stringify({ v: 1, visibles: ["tipo", 3, "", "tipo", "x".repeat(200)], orden: [], anchos: { tipo: 2, marca: "3", x: -1, y: 1e9, ["z".repeat(200)]: 1 } }));
+ok(igual(lp.visibles, ["tipo"]) && lp.orden === null && igual(lp.anchos, { tipo: 2 }), "de lo guardado se toma solo lo que tiene la forma esperada");
+const lp2 = CT.leerPreferencias(JSON.stringify({ v: 1, anchos: [] }));
+ok(lp2.visibles === null && lp2.orden === null && igual(lp2.anchos, {}), "sin visibles ni orden: null (quedan los de siempre)");
+const txt = CT.textoPreferencias({ visibles: [TAG, "tipo"], orden: propio, anchos: { tipo: 2.5, malo: "x" } });
+const vuelta = CT.leerPreferencias(txt);
+ok(igual(vuelta.visibles, [TAG, "tipo"]) && igual(vuelta.orden, propio) && igual(vuelta.anchos, { tipo: 2.5 }), "guardar y leer devuelve lo mismo (sin lo inválido)");
+ok(JSON.parse(CT.textoPreferencias({ visibles: null, orden: [], anchos: null })).orden === null, "un orden vacío se guarda como null");
+
 console.log(`\n=== ${pruebas - fallos}/${pruebas} pruebas OK ===`);
 process.exit(fallos ? 1 : 0);
